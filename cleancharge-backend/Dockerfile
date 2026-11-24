@@ -1,9 +1,9 @@
-FROM gradle:8.8-jdk21 AS build
+FROM eclipse-temurin:21.0.13.1_2-jdk-noble AS build
 WORKDIR /workspace
 COPY . .
-RUN gradle --no-daemon bootJar
+RUN chmod +x gradlew && ./gradlew --no-daemon bootJar
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:21.0.13.1_2-jre-noble
 RUN groupadd -r app && useradd -r -g app -s /usr/sbin/nologin app
 WORKDIR /app
 COPY --from=build /workspace/build/libs/*.jar app.jar
