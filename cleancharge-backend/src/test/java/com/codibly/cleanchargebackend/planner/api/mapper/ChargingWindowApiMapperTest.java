@@ -1,44 +1,37 @@
 package com.codibly.cleanchargebackend.planner.api.mapper;
 
-import com.codibly.cleanchargebackend.planner.api.dto.OptimalChargingWindowResponseDto;
 import com.codibly.cleanchargebackend.planner.domain.OptimalChargingWindow;
-import com.codibly.cleanchargebackend.energy.domain.RegionScope;
-import org.junit.jupiter.api.DisplayName;
+import com.codibly.cleanchargebackend.planner.domain.WindowStatus;
 import org.junit.jupiter.api.Test;
 
-import java.time.OffsetDateTime;
+import java.time.Instant;
 
-import static org.assertj.core.api.Assertions.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ChargingWindowApiMapperTest {
 
     @Test
-    @DisplayName("toResponse: maps OptimalChargingWindow to OptimalChargingWindowResponseDto")
-    void toResponse_mapsAllFields() {
-        OffsetDateTime start = OffsetDateTime.parse("2025-01-01T10:00:00Z");
-        OffsetDateTime end   = OffsetDateTime.parse("2025-01-01T12:00:00Z");
+    void mapsAvailableAndNoWindowResultsWithoutInventingTimes() {
+        Instant now = Instant.parse("2025-01-01T00:00:00Z");
+        var available = ChargingWindowApiMapper.toResponse(new OptimalChargingWindow(
+                13, "London", now, 1, WindowStatus.AVAILABLE, now, now.plusSeconds(3600), 55.5));
+        var noWindow = ChargingWindowApiMapper.toResponse(new OptimalChargingWindow(
+                null, "NATIONAL", now, 6, WindowStatus.NO_WINDOW, null, null, null));
 
-        OptimalChargingWindow window = new OptimalChargingWindow(
-                RegionScope.ENGLAND,
-                start,
-                end,
-                55.5
-        );
-
-        OptimalChargingWindowResponseDto dto = ChargingWindowApiMapper.toResponse(window);
-
-        assertThat(dto).isEqualTo(new OptimalChargingWindowResponseDto(
-                "ENGLAND",
-                start,
-                end,
-                55.5
-        ));
+        assertThat(available.source()).isEqualTo("carbon-intensity-api");
+        assertThat(available.regionId()).isEqualTo(13);
+        assertThat(available.hours()).isEqualTo(1);
+        assertThat(available.status()).isEqualTo(WindowStatus.AVAILABLE);
+        assertThat(available.averageCleanEnergyPercentage()).isEqualTo(55.5);
+        assertThat(noWindow.status()).isEqualTo(WindowStatus.NO_WINDOW);
+        assertThat(noWindow.start()).isNull();
+        assertThat(noWindow.end()).isNull();
+        assertThat(noWindow.averageCleanEnergyPercentage()).isNull();
     }
 
     @Test
-    @DisplayName("toResponse: throws NullPointerException when window is null (fail fast)")
-    void toResponse_throwsWhenWindowIsNull() {
-        assertThatThrownBy(() -> ChargingWindowApiMapper.toResponse(null))
-                .isInstanceOf(NullPointerException.class);
+    void failsFastForNullWindow() {
+        assertThatThrownBy(() -> ChargingWindowApiMapper.toResponse(null)).isInstanceOf(NullPointerException.class);
     }
 }

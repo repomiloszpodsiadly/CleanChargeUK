@@ -9,7 +9,12 @@ public final class ChargingWindowApiMapper {
 
     public static OptimalChargingWindowResponseDto toResponse(OptimalChargingWindow window) {
         return new OptimalChargingWindowResponseDto(
-                window.region().name(),
+                "carbon-intensity-api",
+                window.region(),
+                window.regionId(),
+                window.asOf(),
+                window.hours(),
+                window.status(),
                 window.start(),
                 window.end(),
                 window.averageCleanEnergyPercentage()

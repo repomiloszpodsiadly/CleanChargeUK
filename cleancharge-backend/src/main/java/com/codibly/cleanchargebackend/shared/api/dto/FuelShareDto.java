@@ -1,4 +1,4 @@
-package com.codibly.cleanchargebackend.energy.api.dto;
+package com.codibly.cleanchargebackend.shared.api.dto;
 
 public record FuelShareDto(
         String fuel,

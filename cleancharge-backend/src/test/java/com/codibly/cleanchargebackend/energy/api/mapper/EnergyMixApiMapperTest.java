@@ -1,73 +1,51 @@
 package com.codibly.cleanchargebackend.energy.api.mapper;
 
-import com.codibly.cleanchargebackend.energy.api.dto.*;
-import com.codibly.cleanchargebackend.energy.domain.DailyEnergyMixSummary;
-import com.codibly.cleanchargebackend.energy.domain.FuelType;
-import com.codibly.cleanchargebackend.energy.domain.RegionScope;
-import org.junit.jupiter.api.DisplayName;
+import com.codibly.cleanchargebackend.energy.domain.*;
+import com.codibly.cleanchargebackend.shared.api.dto.FuelShareDto;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
-import static org.assertj.core.api.Assertions.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class EnergyMixApiMapperTest {
 
     @Test
-    @DisplayName("toResponse: maps list of DailyEnergyMixSummary into EnergyMixResponseDto (mix order not guaranteed)")
-    void toResponse_mapsAllDays() {
-        Map<FuelType, Double> mixDay1 = new EnumMap<>(FuelType.class);
-        mixDay1.put(FuelType.fromApi("wind"), 70.0);
-        mixDay1.put(FuelType.fromApi("gas"), 30.0);
-
-        Map<FuelType, Double> mixDay2 = new EnumMap<>(FuelType.class);
-        mixDay2.put(FuelType.fromApi("solar"), 20.0);
-        mixDay2.put(FuelType.fromApi("gas"), 80.0);
-
-        DailyEnergyMixSummary s1 = new DailyEnergyMixSummary(
-                LocalDate.parse("2025-01-01"),
-                RegionScope.NATIONAL,
-                mixDay1,
-                70.0
+    void mapsSourceTimestampCoverageStatusAndNullablePercentages() {
+        Map<FuelType, Double> mix = new EnumMap<>(FuelType.class);
+        for (FuelType fuel : FuelType.values()) mix.put(fuel, 0.0);
+        mix.put(FuelType.GAS, 100.0);
+        var days = List.of(
+                new DailyEnergyMixSummary(LocalDate.parse("2025-01-01"), 48, 24, 50.0,
+                        EnergyDataStatus.PARTIAL, mix, 0.0),
+                new DailyEnergyMixSummary(LocalDate.parse("2025-01-02"), 48, 0, 0.0,
+                        EnergyDataStatus.UNAVAILABLE, Map.of(), null),
+                new DailyEnergyMixSummary(LocalDate.parse("2025-01-03"), 48, 0, 0.0,
+                        EnergyDataStatus.UNAVAILABLE, Map.of(), null)
         );
+        var current = new CurrentEnergyMixSummary(Instant.parse("2025-01-01T12:00:00Z"),
+                EnergyDataStatus.COMPLETE, mix, 0.0);
+        var response = EnergyMixApiMapper.toResponse(new EnergyDailySnapshot(
+                EnergyDataSource.CARBON_INTENSITY_API, Instant.parse("2025-01-01T12:00:00Z"), null, current, days));
 
-        DailyEnergyMixSummary s2 = new DailyEnergyMixSummary(
-                LocalDate.parse("2025-01-02"),
-                RegionScope.ENGLAND,
-                mixDay2,
-                20.0
-        );
-
-        EnergyMixResponseDto result = EnergyMixApiMapper.toResponse(List.of(s1, s2));
-
-        assertThat(result.days()).hasSize(2);
-
-        EnergyMixDayDto day1 = result.days().get(0);
-        assertThat(day1.date()).isEqualTo(LocalDate.parse("2025-01-01"));
-        assertThat(day1.region()).isEqualTo("NATIONAL");
-        assertThat(day1.cleanEnergyPercentage()).isEqualTo(70.0);
-        assertThat(day1.mix()).containsExactlyInAnyOrder(
-                new FuelShareDto("wind", 70.0),
-                new FuelShareDto("gas", 30.0)
-        );
-
-        EnergyMixDayDto day2 = result.days().get(1);
-        assertThat(day2.date()).isEqualTo(LocalDate.parse("2025-01-02"));
-        assertThat(day2.region()).isEqualTo("ENGLAND");
-        assertThat(day2.cleanEnergyPercentage()).isEqualTo(20.0);
-        assertThat(day2.mix()).containsExactlyInAnyOrder(
-                new FuelShareDto("solar", 20.0),
-                new FuelShareDto("gas", 80.0)
-        );
+        assertThat(response.source()).isEqualTo("carbon-intensity-api");
+        assertThat(response.asOf()).isEqualTo(Instant.parse("2025-01-01T12:00:00Z"));
+        assertThat(response.currentStatus()).isEqualTo(EnergyDataStatus.COMPLETE);
+        assertThat(response.currentCleanEnergyPercentage()).isZero();
+        assertThat(response.currentMix()).contains(new FuelShareDto("wind", 0.0));
+        assertThat(response.days()).hasSize(3);
+        assertThat(response.days().getFirst().coveragePercentage()).isEqualTo(50.0);
+        assertThat(response.days().get(1).status()).isEqualTo(EnergyDataStatus.UNAVAILABLE);
+        assertThat(response.days().get(1).cleanEnergyPercentage()).isNull();
     }
 
     @Test
-    @DisplayName("toResponse: throws NullPointerException when summaries is null (fail fast)")
-    void toResponse_throwsWhenSummariesNull() {
-        assertThatThrownBy(() -> EnergyMixApiMapper.toResponse(null))
-                .isInstanceOf(NullPointerException.class);
+    void failsFastForNullSnapshot() {
+        assertThatThrownBy(() -> EnergyMixApiMapper.toResponse(null)).isInstanceOf(NullPointerException.class);
     }
 }

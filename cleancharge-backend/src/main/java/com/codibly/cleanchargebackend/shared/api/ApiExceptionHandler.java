@@ -1,6 +1,7 @@
 package com.codibly.cleanchargebackend.shared.api;
 
 import com.codibly.cleanchargebackend.shared.exception.DependencyUnavailableException;
+import com.codibly.cleanchargebackend.shared.exception.InvalidRequestException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,6 +16,9 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -41,10 +45,28 @@ public class ApiExceptionHandler {
                 "INVALID_REQUEST", request);
     }
 
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<ProblemDetail> handleIllegalArgument(IllegalArgumentException exception, HttpServletRequest request) {
+    @ExceptionHandler(InvalidRequestException.class)
+    public ResponseEntity<ProblemDetail> handleInvalidDomainRequest(InvalidRequestException exception, HttpServletRequest request) {
         return response(HttpStatus.BAD_REQUEST, "Invalid request", "One or more supplied values are not supported.",
-                "INVALID_ARGUMENT", request);
+                "INVALID_REQUEST", request);
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ProblemDetail> handleMethodNotAllowed(Exception exception, HttpServletRequest request) {
+        return response(HttpStatus.METHOD_NOT_ALLOWED, "Method not allowed", "The request method is not supported.",
+                "METHOD_NOT_ALLOWED", request);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ProblemDetail> handleUnsupportedMediaType(Exception exception, HttpServletRequest request) {
+        return response(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported media type", "The request media type is not supported.",
+                "UNSUPPORTED_MEDIA_TYPE", request);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<ProblemDetail> handleNotAcceptable(Exception exception, HttpServletRequest request) {
+        return response(HttpStatus.NOT_ACCEPTABLE, "Not acceptable", "The requested response media type is not available.",
+                "NOT_ACCEPTABLE", request);
     }
 
     @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})

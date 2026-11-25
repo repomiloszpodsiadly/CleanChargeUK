@@ -2,15 +2,15 @@ package com.codibly.cleanchargebackend.planner.api.controller;
 
 import com.codibly.cleanchargebackend.planner.api.dto.OptimalChargingWindowResponseDto;
 import com.codibly.cleanchargebackend.planner.api.mapper.ChargingWindowApiMapper;
-import com.codibly.cleanchargebackend.energy.domain.RegionScope;
 import com.codibly.cleanchargebackend.planner.application.OptimalChargingWindowService;
+import org.springframework.web.bind.annotation.RequestParam;
 
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@RequestMapping({"/api/v1/optimal-charging-window", "/api/optimal-charging-window"})
+@RequestMapping("/api/v1/planner/optimal-window")
 @RequiredArgsConstructor
 public class ChargingWindowController {
 
@@ -19,9 +19,8 @@ public class ChargingWindowController {
     @GetMapping
     public OptimalChargingWindowResponseDto getOptimalWindow(
             @RequestParam int hours,
-            @RequestParam(defaultValue = "NATIONAL") RegionScope region
+            @RequestParam(required = false) Integer regionId
     ) {
-        var window = service.findOptimalWindow(hours, region);
-        return ChargingWindowApiMapper.toResponse(window);
+        return ChargingWindowApiMapper.toResponse(service.findOptimalWindow(hours, regionId));
     }
 }

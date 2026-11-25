@@ -11,15 +11,16 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping({"/api/v1/energy-mix", "/api/energy-mix"})
+@RequestMapping("/api/v1/energy/daily")
 @RequiredArgsConstructor
 public class EnergyMixController {
 
     private final EnergyMixService energyMixService;
 
     @GetMapping
-    public EnergyMixResponseDto getEnergyMix() {
-        var summaries = energyMixService.getThreeDayMix();
-        return EnergyMixApiMapper.toResponse(summaries);
+    public EnergyMixResponseDto getEnergyMix(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Integer regionId
+    ) {
+        return EnergyMixApiMapper.toResponse(energyMixService.getDailyMix(regionId));
     }
 }

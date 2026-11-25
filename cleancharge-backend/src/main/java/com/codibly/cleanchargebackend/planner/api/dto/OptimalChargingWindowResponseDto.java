@@ -1,10 +1,16 @@
 package com.codibly.cleanchargebackend.planner.api.dto;
 
-import java.time.OffsetDateTime;
+import com.codibly.cleanchargebackend.planner.domain.WindowStatus;
+import java.time.Instant;
 
 public record OptimalChargingWindowResponseDto(
+        String source,
         String region,
-        OffsetDateTime start,
-        OffsetDateTime end,
-        double averageCleanEnergyPercentage
+        Integer regionId,
+        Instant asOf,
+        int hours,
+        WindowStatus status,
+        Instant start,
+        Instant end,
+        Double averageCleanEnergyPercentage
 ) {}

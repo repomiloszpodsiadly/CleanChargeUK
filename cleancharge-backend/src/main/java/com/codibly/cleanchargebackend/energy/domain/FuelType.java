@@ -14,7 +14,14 @@ public enum FuelType {
     SOLAR;
 
     public static FuelType fromApi(String fuel) {
-        return FuelType.valueOf(fuel.toUpperCase(Locale.ROOT));
+        if (fuel == null || fuel.isBlank()) {
+            throw new IllegalArgumentException("Fuel name must not be blank");
+        }
+        try {
+            return FuelType.valueOf(fuel.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException exception) {
+            return OTHER;
+        }
     }
 
     public boolean isClean() {
