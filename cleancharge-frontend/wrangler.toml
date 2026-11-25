@@ -1,0 +1,3 @@
+name = "cleancharge-uk"
+pages_build_output_dir = "./dist/cleancharge-frontend/browser"
+compatibility_date = "2026-11-25"

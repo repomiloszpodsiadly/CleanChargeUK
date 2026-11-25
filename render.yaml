@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: cleancharge-backend
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: master
+    autoDeployTrigger: "off"
+    rootDir: .
+    dockerContext: .
+    dockerfilePath: cleancharge-backend/Dockerfile
+    healthCheckPath: /actuator/health/readiness
+    maxShutdownDelaySeconds: 30
+    envVars:
+      - key: JAVA_TOOL_OPTIONS
+        value: -XX:MaxRAMPercentage=50.0 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
+      - key: SPRING_DATASOURCE_URL
+        sync: false
+      - key: SPRING_DATASOURCE_USERNAME
+        sync: false
+      - key: SPRING_DATASOURCE_PASSWORD
+        sync: false
+      - key: SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE
+        value: "5"
+      - key: SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE
+        value: "0"
+      - key: SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT
+        value: "15000"
+      - key: SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT
+        value: "60000"
+      - key: SERVER_TOMCAT_THREADS_MAX
+        value: "20"
+      - key: SERVER_TOMCAT_THREADS_MIN_SPARE
+        value: "2"
+      - key: SERVER_TOMCAT_MAX_CONNECTIONS
+        value: "100"
+      - key: SERVER_TOMCAT_ACCEPT_COUNT
+        value: "50"

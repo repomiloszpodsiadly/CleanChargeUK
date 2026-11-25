@@ -11,6 +11,11 @@ spring:
     username: ${SPRING_DATASOURCE_USERNAME}
     password: ${SPRING_DATASOURCE_PASSWORD}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE:5}
+      minimum-idle: ${SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE:0}
+      connection-timeout: ${SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT:15000}
+      idle-timeout: ${SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT:60000}
 
   jpa:
     hibernate:
@@ -20,7 +25,6 @@ spring:
     properties:
       hibernate:
         format_sql: true
-        dialect: org.hibernate.dialect.PostgreSQLDialect
         default_schema: cleancharge
         jdbc:
           time_zone: UTC
@@ -31,8 +35,19 @@ spring:
     default-schema: cleancharge
     locations: classpath:db/migration
 
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
 server:
-  port: ${SERVER_PORT:8080}
+  port: ${PORT:${SERVER_PORT:8080}}
+  address: ${SERVER_ADDRESS:0.0.0.0}
+  shutdown: graceful
+  tomcat:
+    threads:
+      max: ${SERVER_TOMCAT_THREADS_MAX:20}
+      min-spare: ${SERVER_TOMCAT_THREADS_MIN_SPARE:2}
+    max-connections: ${SERVER_TOMCAT_MAX_CONNECTIONS:100}
+    accept-count: ${SERVER_TOMCAT_ACCEPT_COUNT:50}
 
 logging:
   pattern:
@@ -53,6 +68,11 @@ management:
         enabled: true
       show-details: never
       show-components: never
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState
 
 cleancharge:
   carbon-api:
