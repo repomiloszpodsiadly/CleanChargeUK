@@ -12,6 +12,7 @@ com.github.docker-java:docker-java-transport:3.7.1=testCompileClasspath,testRunt
 com.google.errorprone:error_prone_annotations:2.38.0=compileClasspath,testCompileClasspath
 com.jayway.jsonpath:json-path:2.10.0=testCompileClasspath,testRuntimeClasspath
 com.sun.istack:istack-commons-runtime:4.1.2=testRuntimeClasspath
+com.tngtech.archunit:archunit:1.5.1=testCompileClasspath,testRuntimeClasspath
 com.vaadin.external.google:android-json:0.0.20131108.vaadin1=testCompileClasspath,testRuntimeClasspath
 com.zaxxer:HikariCP:7.0.2=compileClasspath,testCompileClasspath,testRuntimeClasspath
 commons-codec:commons-codec:1.21.0=testCompileClasspath,testRuntimeClasspath

@@ -39,9 +39,20 @@ out/
 # Local prompts and plans
 /promptsandplans/
 /promptansplans/
+/cleancharge-frontend/.wrangler/
 
 # Local environment files (keep sanitized templates)
 /.env
 /.env.*
 !/.env.example
 !/.env.*.example
+
+# Local dependency and build artifacts across modules
+**/node_modules/
+**/.angular/
+**/dist/
+**/coverage/
+npm-debug.log*
+.eslintcache
+.DS_Store
+Thumbs.db
