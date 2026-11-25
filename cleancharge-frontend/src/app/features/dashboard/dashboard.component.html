@@ -1,3 +1,109 @@
-<div class="dashboard-page">
-  <app-region-dashboard></app-region-dashboard>
-</div>
+<section class="overview" aria-labelledby="overview-title">
+  <header class="overview__hero">
+    <div class="overview__intro">
+      <p class="overview__eyebrow"><span aria-hidden="true">●</span> Energy transition dashboard</p>
+      <h1 id="overview-title">Charge when the grid is cleaner.</h1>
+      <p class="overview__subtitle">
+        See generation coverage across three London dates and find a continuous charging window in the next 48 hours.
+      </p>
+    </div>
+
+    <div class="region-control">
+      <label for="energy-region">Grid region</label>
+      <select id="energy-region" [value]="selectedRegionId ?? 'national'" (change)="onRegionChange($event)">
+        <option value="national">Great Britain · National</option>
+        @for (region of regions; track region.id) {
+          <option [value]="region.id">{{ region.name }}</option>
+        }
+      </select>
+      @if (regionsLoading) {
+        <span class="region-control__hint" role="status">Loading region list…</span>
+      }
+      @if (regionError) {
+        <span class="region-control__error" role="alert">
+          {{ regionError }}
+          <button type="button" class="text-button" (click)="retryRegions()">Retry</button>
+        </span>
+      }
+    </div>
+  </header>
+
+  <section class="current-card" aria-labelledby="current-title">
+    <div class="current-card__heading">
+      <div>
+        <p class="section-eyebrow">Current half-hour</p>
+        <h2 id="current-title">{{ selectedRegionName }}</h2>
+      </div>
+      @if (dailyData; as currentData) {
+        <span class="source-stamp">
+          {{ currentData.source }} · {{ formatLondonInstant(currentData.asOf) }} London time
+        </span>
+      }
+    </div>
+
+    @if (dailyData?.currentStatus === 'COMPLETE') {
+      <div class="current-card__mix">
+        <div class="current-card__clean">
+          <span>Clean generation</span>
+          <strong>{{ dailyData?.currentCleanEnergyPercentage | number: '1.0-1' }}<small>%</small></strong>
+        </div>
+        <app-energy-mix-visualization [shares]="dailyData?.currentMix ?? []"></app-energy-mix-visualization>
+      </div>
+    } @else {
+      @if (dailyState.kind === 'connecting' || dailyState.kind === 'loading') {
+        <p class="current-card__empty" role="status">Connecting to the energy data provider…</p>
+      }
+      @if (dailyData?.currentStatus === 'UNAVAILABLE') {
+        <p class="current-card__empty">
+          No valid mix for the half-hour containing this snapshot. A neighboring interval is not substituted.
+        </p>
+      }
+    }
+  </section>
+
+  <section class="daily-section" aria-labelledby="daily-title">
+    <header class="section-heading">
+      <div>
+        <p class="section-eyebrow">Daily generation</p>
+        <h2 id="daily-title">Today and the next two days</h2>
+      </div>
+      <p class="section-heading__aside">Clean share: biomass · nuclear · hydro · wind · solar</p>
+    </header>
+
+    @if (dailyState.kind === 'connecting' || dailyState.kind === 'loading') {
+      <p class="state-message" role="status">Connecting to the energy data provider…</p>
+    }
+    @if (dailyState.kind === 'error') {
+      <div class="state-message state-message--error" role="alert">
+        <span>{{ dailyState.message }}</span>
+        <button type="button" class="retry-button" (click)="retryDaily()">Retry energy data</button>
+      </div>
+    }
+    @if (dailyState.kind === 'empty') {
+      <div class="state-message state-message--empty" role="status">
+        No daily generation intervals are available for this request. Current-slot data, if present, is shown separately above.
+      </div>
+    }
+    @if (dailyState.kind === 'partial') {
+      <div class="state-message state-message--partial" role="status">
+        Some dates have incomplete provider coverage. Compare those days with care; missing slots are not estimated.
+      </div>
+    }
+
+    @if (dailyData) {
+      <div class="day-grid">
+        @for (date of displayDates; track date) {
+          <app-energy-day-card [date]="date" [day]="dayForDate(date)"></app-energy-day-card>
+        }
+      </div>
+    }
+  </section>
+
+  <app-charging-planner
+    [hours]="selectedHours"
+    [state]="plannerState"
+    [regionName]="selectedRegionName"
+    (hoursChange)="onHoursChange($event)"
+    (retry)="retryPlanner()">
+  </app-charging-planner>
+</section>

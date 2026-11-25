@@ -1,0 +1,36 @@
+<article class="day-card" [attr.data-status]="status" [attr.aria-label]="formatDate(date) + ' energy mix'">
+  <header class="day-card__header">
+    <div>
+      <p class="day-card__eyebrow">London calendar date</p>
+      <h3>{{ formatDate(date) }}</h3>
+    </div>
+    <span class="status-pill" [class]="'status-pill status-pill--' + status.toLowerCase()">
+      {{ statusLabel }}
+    </span>
+  </header>
+
+  @if (day; as dayData) {
+    @if (dayData.status !== 'UNAVAILABLE') {
+      <div class="day-card__metrics">
+        <div>
+          <span class="day-card__metric-label">Clean generation</span>
+          <strong>{{ dayData.cleanEnergyPercentage | number: '1.0-1' }}<small>%</small></strong>
+        </div>
+        <div class="day-card__coverage">
+          <span class="day-card__metric-label">Coverage</span>
+          <strong>{{ dayData.coveragePercentage | number: '1.0-1' }}<small>%</small></strong>
+          <span class="day-card__slot-count">{{ dayData.validSlots }} / {{ dayData.expectedSlots }} slots</span>
+        </div>
+      </div>
+      <app-energy-mix-visualization [shares]="dayData.mix"></app-energy-mix-visualization>
+      @if (dayData.status === 'PARTIAL') {
+        <p class="day-card__comparison">Comparison is limited by incomplete coverage.</p>
+      }
+    } @else {
+      <p class="day-card__unavailable">No valid generation data for this date.</p>
+      <p class="day-card__slot-count">{{ dayData.validSlots }} / {{ dayData.expectedSlots }} valid half-hour slots</p>
+    }
+  } @else {
+    <p class="day-card__unavailable">No valid generation data for this date.</p>
+  }
+</article>
