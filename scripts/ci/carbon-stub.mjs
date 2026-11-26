@@ -1,5 +1,17 @@
 import { createServer } from 'node:http';
 
+const GENERATION_MIX = Object.freeze([
+  { fuel: 'biomass', perc: 0 },
+  { fuel: 'coal', perc: 0 },
+  { fuel: 'imports', perc: 0 },
+  { fuel: 'gas', perc: 45 },
+  { fuel: 'nuclear', perc: 0 },
+  { fuel: 'other', perc: 0 },
+  { fuel: 'hydro', perc: 0 },
+  { fuel: 'solar', perc: 0 },
+  { fuel: 'wind', perc: 55 },
+]);
+
 const server = createServer((request, response) => {
   const segments = (request.url ?? '').split('?')[0].split('/').filter(Boolean).map(decodeURIComponent);
   let fromIndex;
@@ -10,6 +22,10 @@ const server = createServer((request, response) => {
     fromIndex = 2;
     const regionIndex = segments.indexOf('regionid');
     regionId = Number(segments[regionIndex + 1]);
+    if (regionIndex < 0 || regionId !== 6) {
+      response.writeHead(404).end();
+      return;
+    }
   } else {
     response.writeHead(404).end();
     return;
@@ -27,15 +43,12 @@ const server = createServer((request, response) => {
     data.push({
       from: new Date(at).toISOString(),
       to: new Date(at + 30 * 60 * 1000).toISOString(),
-      generationmix: [
-        { fuel: 'wind', perc: 55 },
-        { fuel: 'gas', perc: 45 },
-      ],
+      generationmix: GENERATION_MIX,
     });
   }
   const envelope = regionId === undefined
     ? { data }
-    : { data: { regionid: regionId, dnoregion: '', shortname: ({ 1: 'North Scotland', 2: 'South Scotland', 3: 'North West England', 4: 'North East England', 5: 'Yorkshire', 6: 'North Wales', 7: 'South Wales', 8: 'West Midlands', 9: 'East Midlands', 10: 'East England', 11: 'South West England', 12: 'South England', 13: 'London', 14: 'South East England', 15: 'England', 16: 'Scotland', 17: 'Wales' })[regionId] ?? 'England', data } };
+    : { data: { regionid: 6, dnoregion: 'SP Manweb', shortname: 'North Wales & Merseyside', data } };
   response.writeHead(200, { 'content-type': 'application/json' });
   response.end(JSON.stringify(envelope));
 });
