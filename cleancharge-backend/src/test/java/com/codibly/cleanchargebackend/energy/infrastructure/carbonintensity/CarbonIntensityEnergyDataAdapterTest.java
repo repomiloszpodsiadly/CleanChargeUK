@@ -2,7 +2,6 @@ package com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity;
 
 import com.codibly.cleanchargebackend.energy.domain.FuelType;
 import com.codibly.cleanchargebackend.energy.domain.GenerationSlot;
-import com.codibly.cleanchargebackend.energy.domain.RegionScope;
 import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.GenerationApiResponse;
 import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.GenerationIntervalDto;
 import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.GenerationMixDto;
@@ -125,7 +124,7 @@ class CarbonIntensityEnergyDataAdapterTest {
     }
 
     @Test
-    void regionalScopesUseTheDocumentedRegionIdEndpoint() {
+    void canonicalDnoRegionsUseTheirNumericProviderIds() {
         when(restTemplate.getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class), anyString(), anyString(), any()))
                 .thenAnswer(invocation -> {
                     int regionId = (int) invocation.getArgument(4);
@@ -135,20 +134,20 @@ class CarbonIntensityEnergyDataAdapterTest {
                     ));
                 });
 
-        assertThat(adapter.getRegionalGeneration(RegionScope.ENGLAND, FROM, TO)).hasSize(1);
-        assertThat(adapter.getRegionalGeneration(RegionScope.SCOTLAND, FROM, TO)).hasSize(1);
-        assertThat(adapter.getRegionalGeneration(RegionScope.WALES, FROM, TO)).hasSize(1);
+        assertThat(adapter.getCiRegionGeneration(CiRegion.NORTH_WALES.getId(), FROM, TO)).hasSize(1);
+        assertThat(adapter.getCiRegionGeneration(CiRegion.LONDON.getId(), FROM, TO)).hasSize(1);
+        assertThat(adapter.getCiRegionGeneration(CiRegion.SOUTH_EAST_ENGLAND.getId(), FROM, TO)).hasSize(1);
 
         verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class),
-                eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"), eq(15));
+                eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"), eq(6));
         verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class),
-                eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"), eq(16));
+                eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"), eq(13));
         verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class),
-                eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"), eq(17));
+                eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"), eq(14));
     }
 
     @Test
-    void rejectsMismatchedRegionIdAndMetadata() {
+    void rejectsMismatchedRegionIdAndAcceptsAuthenticDescriptiveMetadata() {
         when(restTemplate.getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class), anyString(), anyString(), any()))
                 .thenReturn(regionResponse(2, CiRegion.SOUTH_SCOTLAND.getShortName(), List.of()));
         assertThatThrownBy(() -> adapter.getCiRegionGeneration(1, FROM, TO))
@@ -156,10 +155,21 @@ class CarbonIntensityEnergyDataAdapterTest {
                 .hasMessageContaining("different region");
 
         when(restTemplate.getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class), anyString(), anyString(), any()))
-                .thenReturn(regionResponse(1, "Yorkshire", List.of()));
-        assertThatThrownBy(() -> adapter.getCiRegionGeneration(1, FROM, TO))
+                .thenReturn(regionResponse(6, "North Wales & Merseyside", List.of(
+                        intervalDto("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z")
+                )));
+        assertThat(adapter.getCiRegionGeneration(6, FROM, TO)).hasSize(1);
+    }
+
+    @Test
+    void rejectsDuplicateRegionEntriesInsteadOfSelectingByPosition() {
+        RegionIdItemDto northWales = new RegionIdItemDto(6, "SP Manweb", "North Wales & Merseyside", List.of());
+        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class), anyString(), anyString(), any()))
+                .thenReturn(new RegionIdApiResponse(List.of(northWales, northWales)));
+
+        assertThatThrownBy(() -> adapter.getCiRegionGeneration(6, FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
-                .hasMessageContaining("metadata");
+                .hasMessageContaining("duplicate");
     }
 
     @Test
@@ -171,7 +181,7 @@ class CarbonIntensityEnergyDataAdapterTest {
     }
 
     @Test
-    void invalidProviderIntervalsBecomeSafeDependencyErrors() {
+    void invalidProviderIntervalIsAProviderFailureWhenNoValidIntervalRemains() {
         GenerationIntervalDto invalid = new GenerationIntervalDto(
                 "2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z", List.of()
         );
@@ -180,7 +190,23 @@ class CarbonIntensityEnergyDataAdapterTest {
 
         assertThatThrownBy(() -> adapter.getNationalGeneration(FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
-                .hasMessage("Carbon Intensity returned invalid generation data");
+                .hasMessage("Carbon Intensity returned no valid generation intervals");
+    }
+
+    @Test
+    void preservesValidIntervalsWhenOneProviderIntervalIsMalformed() {
+        GenerationIntervalDto invalid = new GenerationIntervalDto(
+                "2025-01-01T10:30:00Z", "2025-01-01T11:00:00Z", List.of()
+        );
+        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(GenerationApiResponse.class), anyString(), anyString()))
+                .thenReturn(new GenerationApiResponse(List.of(
+                        interval("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z"), invalid
+                )));
+
+        List<GenerationSlot> result = adapter.getNationalGeneration(FROM, TO);
+
+        assertThat(result).hasSize(1);
+        assertThat(result.getFirst().from()).isEqualTo(OffsetDateTime.parse("2025-01-01T10:00:00Z"));
     }
 
     private static GenerationIntervalDto interval(String from, String to) {
@@ -192,7 +218,7 @@ class CarbonIntensityEnergyDataAdapterTest {
     }
 
     private static RegionIdApiResponse regionResponse(int regionId, String shortName, List<RegionIdIntervalDto> intervals) {
-        return new RegionIdApiResponse(new RegionIdItemDto(regionId, "DNO", shortName, intervals));
+        return new RegionIdApiResponse(List.of(new RegionIdItemDto(regionId, "DNO", shortName, intervals)));
     }
 
     private static List<GenerationMixDto> fullMix() {

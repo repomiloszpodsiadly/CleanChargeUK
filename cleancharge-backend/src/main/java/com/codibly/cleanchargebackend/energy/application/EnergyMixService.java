@@ -2,7 +2,6 @@ package com.codibly.cleanchargebackend.energy.application;
 
 import com.codibly.cleanchargebackend.energy.application.port.out.EnergyDataPort;
 import com.codibly.cleanchargebackend.energy.domain.DailyEnergyMixCalculator;
-import com.codibly.cleanchargebackend.energy.domain.DailyEnergyMixSummary;
 import com.codibly.cleanchargebackend.energy.domain.EnergyDailySnapshot;
 import com.codibly.cleanchargebackend.energy.domain.EnergyDataSource;
 import com.codibly.cleanchargebackend.energy.domain.GenerationSlot;
@@ -48,9 +47,5 @@ public class EnergyMixService {
                 DailyEnergyMixCalculator.calculateCurrent(slots, asOf),
                 DailyEnergyMixCalculator.calculateDays(slots, today, BusinessTimeConfiguration.BUSINESS_ZONE)
         );
-    }
-
-    public List<DailyEnergyMixSummary> getThreeDayMix() {
-        return getDailyMix(null).days();
     }
 }

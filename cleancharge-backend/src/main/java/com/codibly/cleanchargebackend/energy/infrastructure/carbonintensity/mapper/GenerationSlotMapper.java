@@ -72,9 +72,4 @@ public final class GenerationSlotMapper {
         return instant.getNano() == 0 && Math.floorMod(instant.getEpochSecond(), 1800) == 0;
     }
 
-    public static List<GenerationSlot> toDomain(List<GenerationIntervalDto> dtos) {
-        return dtos.stream()
-                .map(GenerationSlotMapper::toDomain)
-                .toList();
-    }
 }

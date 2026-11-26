@@ -18,10 +18,7 @@ public enum CiRegion {
     SOUTH_WEST_ENGLAND(11, "South West England"),
     SOUTH_ENGLAND(12, "South England"),
     LONDON(13, "London"),
-    SOUTH_EAST_ENGLAND(14, "South East England"),
-    ENGLAND(15, "England"),
-    SCOTLAND(16, "Scotland"),
-    WALES(17, "Wales");
+    SOUTH_EAST_ENGLAND(14, "South East England");
 
     private final int id;
     private final String shortName;

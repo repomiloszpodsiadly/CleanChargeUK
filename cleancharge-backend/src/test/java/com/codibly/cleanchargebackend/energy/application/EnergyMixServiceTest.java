@@ -72,7 +72,7 @@ class EnergyMixServiceTest {
 
     @Test
     void rejectsAggregateRegionIdsBecauseOnlyDnoRegionsAreInTheCatalog() {
-        assertThatThrownBy(() -> service.getDailyMix(CiRegion.ENGLAND.getId()))
+        assertThatThrownBy(() -> service.getDailyMix(15))
                 .isInstanceOf(InvalidRequestException.class)
                 .hasMessageContaining("DNO region");
         verifyNoInteractions(energyData);

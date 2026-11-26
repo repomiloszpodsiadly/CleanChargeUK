@@ -53,27 +53,6 @@ class GenerationSlotMapperTest {
     }
 
     @Test
-    @DisplayName("toDomain(list): maps all intervals preserving order")
-    void toDomain_list_mapsAll() {
-        GenerationIntervalDto dto1 = new GenerationIntervalDto(
-                "2025-01-01T10:00:00Z",
-                "2025-01-01T10:30:00Z",
-                validMix()
-        );
-        GenerationIntervalDto dto2 = new GenerationIntervalDto(
-                "2025-01-01T10:30:00Z",
-                "2025-01-01T11:00:00Z",
-                validMix()
-        );
-
-        List<GenerationSlot> result = GenerationSlotMapper.toDomain(List.of(dto1, dto2));
-
-        assertThat(result).hasSize(2);
-        assertThat(result.get(0).from()).isEqualTo(OffsetDateTime.parse("2025-01-01T10:00:00Z"));
-        assertThat(result.get(1).from()).isEqualTo(OffsetDateTime.parse("2025-01-01T10:30:00Z"));
-    }
-
-    @Test
     @DisplayName("toDomain: throws when 'from' is invalid ISO-8601 offset date-time")
     void toDomain_throwsWhenFromInvalid() {
         GenerationIntervalDto dto = new GenerationIntervalDto(
