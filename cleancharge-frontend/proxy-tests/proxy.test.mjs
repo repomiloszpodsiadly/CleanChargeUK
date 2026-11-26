@@ -15,94 +15,238 @@ function request(path = '/api/v1/energy/regions', init) {
   return new Request(`https://frontend.example${path}`, init);
 }
 
-test('preserves method, encoded query, request body and allowed headers', async () => {
+async function assertProblem(response, status, code, expectedPath = '/api/v1/energy/regions') {
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get('content-type'), 'application/problem+json');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const body = await response.json();
+  assert.equal(body.status, status);
+  assert.equal(body.code, code);
+  assert.equal(body.instance, expectedPath);
+  assert.match(body.type, /^urn:cleancharge:problem:/);
+  assert.equal(body.traceId, response.headers.get('x-trace-id'));
+  assert.match(body.traceId, /^[A-Za-z0-9-]{8,64}$/);
+  assert.equal(Object.hasOwn(body, 'errorCode'), false);
+  return body;
+}
+
+test('preserves canonical API path, query, method, body and explicit headers', async () => {
   let upstreamRequest;
   globalThis.fetch = async (url, init) => {
     upstreamRequest = { url, init };
     return Response.json({ ok: true }, { status: 201 });
   };
+  const traceId = 'client-trace-1234';
   const response = await onRequest({
     request: request('/api/v1/items?name=a%20b&x=1', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer test', 'x-forwarded-for': 'attacker' },
+      headers: {
+        'content-type': 'application/json', authorization: 'Bearer test', 'x-forwarded-for': 'attacker',
+        origin: 'https://frontend.example', referer: 'https://frontend.example/form',
+        'x-csrf-token': 'csrf-token', 'x-xsrf-token': 'xsrf-token', 'x-trace-id': traceId,
+      },
       body: '{"value":1}',
     }),
     env,
   });
-  assert.equal(upstreamRequest.url, 'https://backend.example/v1/items?name=a%20b&x=1');
+  assert.equal(upstreamRequest.url, 'https://backend.example/api/v1/items?name=a%20b&x=1');
   assert.equal(upstreamRequest.init.method, 'POST');
+  assert.equal(upstreamRequest.init.redirect, 'manual');
   assert.equal(new TextDecoder().decode(upstreamRequest.init.body), '{"value":1}');
   assert.equal(upstreamRequest.init.headers.get('authorization'), 'Bearer test');
   assert.equal(upstreamRequest.init.headers.has('x-forwarded-for'), false);
+  assert.equal(upstreamRequest.init.headers.get('origin'), 'https://frontend.example');
+  assert.equal(upstreamRequest.init.headers.get('referer'), 'https://frontend.example/form');
+  assert.equal(upstreamRequest.init.headers.get('x-csrf-token'), 'csrf-token');
+  assert.equal(upstreamRequest.init.headers.get('x-xsrf-token'), 'xsrf-token');
+  assert.equal(upstreamRequest.init.headers.get('x-trace-id'), traceId);
   assert.equal(response.status, 201);
+  assert.equal(response.headers.get('x-trace-id'), traceId);
 });
 
-test('passes valid API problem responses and multiple cookies without caching', async () => {
-  globalThis.fetch = async () => new Response(JSON.stringify({ status: 422, title: 'Invalid' }), {
+test('passes valid canonical Problem Details and preserves multiple cookies and trace ID', async () => {
+  const traceId = 'upstream-trace-1234';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    type: 'urn:cleancharge:problem:invalid_request',
+    title: 'Invalid',
+    status: 422,
+    detail: 'The request contains invalid values.',
+    instance: '/api/v1/energy/regions',
+    code: 'INVALID_REQUEST',
+    traceId,
+  }), {
     status: 422,
     headers: [
       ['content-type', 'application/problem+json'],
+      ['x-trace-id', traceId],
       ['set-cookie', 'a=1; Path=/; HttpOnly'],
       ['set-cookie', 'b=2; Path=/; Secure'],
     ],
   });
   const response = await onRequest({ request: request(), env });
-  assert.equal(response.status, 422);
-  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const body = await assertProblem(response, 422, 'INVALID_REQUEST');
+  assert.equal(body.traceId, traceId);
   assert.deepEqual(response.headers.getSetCookie(), ['a=1; Path=/; HttpOnly', 'b=2; Path=/; Secure']);
+});
+
+test('proxy-generated errors use canonical correlated Problem Details', async () => {
+  globalThis.fetch = async () => { throw new TypeError('private upstream host and credentials'); };
+  const traceId = 'request-trace-1234';
+  const response = await onRequest({
+    request: request('/api/v1/energy/regions?secret=do-not-echo', { headers: { 'x-trace-id': traceId } }),
+    env,
+  });
+  const body = await assertProblem(response, 503, 'SERVICE_UNAVAILABLE');
+  assert.equal(body.traceId, traceId);
+  assert.equal(body.instance, '/api/v1/energy/regions');
+  assert.doesNotMatch(JSON.stringify(body), /private|credentials|backend\.example|do-not-echo/);
+
+  const missingOrigin = await onRequest({ request: request(), env: {} });
+  await assertProblem(missingOrigin, 503, 'SERVICE_UNAVAILABLE');
+  const insecureOrigin = await onRequest({
+    request: request(), env: { BACKEND_ORIGIN: 'http://backend.example' },
+  });
+  await assertProblem(insecureOrigin, 503, 'SERVICE_UNAVAILABLE');
 });
 
 test('rejects unsupported methods and encoded path traversal before fetching', async () => {
   globalThis.fetch = async () => assert.fail('upstream must not be called');
-  const wrongMethod = await onRequest({ request: request('/api/v1/energy/regions', { method: 'OPTIONS' }), env });
-  assert.equal(wrongMethod.status, 405);
-  const traversal = await onRequest({ request: request('/api/%2e%2e/admin'), env });
-  assert.equal(traversal.status, 400);
-  const encodedSeparator = await onRequest({ request: request('/api/v1%2fadmin'), env });
-  assert.equal(encodedSeparator.status, 400);
+  await assertProblem(
+    await onRequest({ request: request('/api/v1/energy/regions', { method: 'OPTIONS' }), env }),
+    405, 'METHOD_NOT_ALLOWED',
+  );
+  await assertProblem(await onRequest({ request: request('/api/%2e%2e/admin'), env }), 400, 'INVALID_REQUEST', '/api');
+  await assertProblem(await onRequest({ request: request('/api/v1%2fadmin'), env }), 400, 'INVALID_REQUEST', '/api');
 });
 
 test('rejects oversized request bodies', async () => {
   globalThis.fetch = async () => assert.fail('upstream must not be called');
   const body = 'x'.repeat(256 * 1024 + 1);
-  const response = await onRequest({
-    request: request('/api/v1/items', { method: 'POST', body }),
-    env,
-  });
-  assert.equal(response.status, 413);
+  const response = await onRequest({ request: request('/api/v1/items', { method: 'POST', body }), env });
+  await assertProblem(response, 413, 'CONTENT_TOO_LARGE', '/api/v1/items');
 });
 
-test('does not follow or expose cross-origin redirects', async () => {
-  globalThis.fetch = async () => new Response(null, { status: 302, headers: { location: 'https://evil.example/' } });
+test('preserves only same-origin redirects to canonical API paths', async () => {
+  let requestedUrl;
+  globalThis.fetch = async url => {
+    requestedUrl = url;
+    return new Response(null, {
+      status: 307,
+      headers: { location: 'https://backend.example/api/v1/energy/regions?cursor=a%20b' },
+    });
+  };
   const response = await onRequest({ request: request(), env });
-  assert.equal(response.status, 502);
-  assert.doesNotMatch(await response.text(), /evil\.example/);
+  assert.equal(requestedUrl, 'https://backend.example/api/v1/energy/regions');
+  assert.equal(response.status, 307);
+  assert.equal(response.headers.get('location'), '/api/v1/energy/regions?cursor=a%20b');
+  assert.equal(await response.text(), '');
+
+  globalThis.fetch = async () => new Response(null, { status: 302, headers: { location: 'https://evil.example/' } });
+  const external = await onRequest({ request: request(), env });
+  const externalProblem = await assertProblem(external, 502, 'BAD_GATEWAY');
+  assert.doesNotMatch(JSON.stringify(externalProblem), /evil\.example/);
+
+  globalThis.fetch = async () => new Response(null, { status: 302, headers: { location: 'https://backend.example/admin' } });
+  await assertProblem(await onRequest({ request: request(), env }), 502, 'BAD_GATEWAY');
 });
 
-test('converts HTML cold-start and malformed JSON responses to sanitized errors', async () => {
+test('handles HEAD, 204 and 304 without JSON body or redirect validation', async () => {
+  globalThis.fetch = async (_url, init) => {
+    assert.equal(init.method, 'HEAD');
+    return new Response('must not be read', {
+      status: 200,
+      headers: { 'content-type': 'text/plain', etag: '"head-tag"', 'retry-after': '3' },
+    });
+  };
+  const head = await onRequest({ request: request('/api/v1/energy/regions', { method: 'HEAD' }), env });
+  assert.equal(head.status, 200);
+  assert.equal(head.body, null);
+  assert.equal(head.headers.get('etag'), '"head-tag"');
+  assert.equal(head.headers.get('retry-after'), '3');
+
+  globalThis.fetch = async () => new Response(null, {
+    status: 204,
+    headers: { 'content-type': 'text/html', etag: '"empty-tag"', 'retry-after': '4' },
+  });
+  const noContent = await onRequest({ request: request('/api/v1/energy/regions', { method: 'POST' }), env });
+  assert.equal(noContent.status, 204);
+  assert.equal(noContent.body, null);
+  assert.equal(noContent.headers.get('etag'), '"empty-tag"');
+  assert.equal(noContent.headers.get('retry-after'), '4');
+
+  globalThis.fetch = async () => new Response(null, {
+    status: 304, headers: { etag: '"cached"', 'retry-after': '5', location: 'https://evil.example/' },
+  });
+  const notModified = await onRequest({ request: request(), env });
+  assert.equal(notModified.status, 304);
+  assert.equal(notModified.body, null);
+  assert.equal(notModified.headers.get('etag'), '"cached"');
+  assert.equal(notModified.headers.get('retry-after'), '5');
+  assert.equal(notModified.headers.get('location'), null);
+});
+
+test('converts HTML and malformed JSON responses to sanitized errors', async () => {
   globalThis.fetch = async () => new Response('<html>starting</html>', { headers: { 'content-type': 'text/html' } });
   const html = await onRequest({ request: request(), env });
-  assert.equal(html.status, 502);
-  assert.doesNotMatch(await html.text(), /starting/);
+  const htmlProblem = await assertProblem(html, 502, 'BAD_GATEWAY');
+  assert.doesNotMatch(JSON.stringify(htmlProblem), /starting/);
+
   globalThis.fetch = async () => new Response('{invalid', { headers: { 'content-type': 'application/json' } });
-  const malformed = await onRequest({ request: request(), env });
-  assert.equal(malformed.status, 502);
+  await assertProblem(await onRequest({ request: request(), env }), 502, 'BAD_GATEWAY');
+
+  const masqueradingProblem = {
+    type: 'about:blank', title: 'Upstream failure', status: 503,
+    detail: 'private upstream detail', instance: '/api/v1/items', code: 'UNAVAILABLE', traceId: 'a'.repeat(32),
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify(masqueradingProblem), {
+    headers: { 'content-type': 'application/problem+json' },
+  });
+  const problemTypedSuccess = await onRequest({ request: request(), env });
+  const problemTypedBody = await assertProblem(problemTypedSuccess, 502, 'BAD_GATEWAY');
+  assert.doesNotMatch(JSON.stringify(problemTypedBody), /private upstream detail/);
+
+  globalThis.fetch = async () => new Response(JSON.stringify(masqueradingProblem), {
+    headers: { 'content-type': 'application/json' },
+  });
+  await assertProblem(await onRequest({ request: request(), env }), 502, 'BAD_GATEWAY');
 });
 
-test('returns sanitized service errors and requires an HTTPS origin', async () => {
-  globalThis.fetch = async () => { throw new TypeError('secret host and credentials'); };
-  const unavailable = await onRequest({ request: request(), env });
-  assert.equal(unavailable.status, 503);
-  assert.doesNotMatch(await unavailable.text(), /credentials|backend\.example/);
-  const misconfigured = await onRequest({ request: request(), env: { BACKEND_ORIGIN: 'http://backend.example' } });
-  assert.equal(misconfigured.status, 503);
+test('maps fetch and response-body timeouts to sanitized 504 errors', async () => {
+  globalThis.fetch = async () => { throw Object.assign(new Error('private fetch detail'), { name: 'TimeoutError' }); };
+  const fetchTimeout = await onRequest({ request: request(), env });
+  const fetchProblem = await assertProblem(fetchTimeout, 504, 'GATEWAY_TIMEOUT');
+  assert.doesNotMatch(JSON.stringify(fetchProblem), /private fetch detail/);
+
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.error(Object.assign(new Error('private body timeout'), { name: 'TimeoutError' }));
+    },
+  }), { headers: { 'content-type': 'application/json' } });
+  const bodyTimeout = await onRequest({ request: request(), env });
+  const bodyProblem = await assertProblem(bodyTimeout, 504, 'GATEWAY_TIMEOUT');
+  assert.doesNotMatch(JSON.stringify(bodyProblem), /private body timeout/);
 });
 
-test('returns a bounded timeout problem and invokes Functions only for API routes', async () => {
-  globalThis.fetch = async () => { throw Object.assign(new Error('internal timeout detail'), { name: 'TimeoutError' }); };
-  const timedOut = await onRequest({ request: request(), env });
-  assert.equal(timedOut.status, 504);
-  assert.doesNotMatch(await timedOut.text(), /internal timeout detail/);
+test('preserves the Workers getAll multiple-cookie API and enforces response bounds', async () => {
+  globalThis.fetch = async () => {
+    const response = new Response(JSON.stringify({ ok: true }), {
+      headers: { 'content-type': 'application/json' },
+    });
+    response.headers.getAll = name => name.toLowerCase() === 'set-cookie'
+      ? ['a=1; Path=/; HttpOnly', 'b=2; Path=/; Secure']
+      : assert.fail(`unexpected getAll header: ${name}`);
+    return response;
+  };
+  const cookies = await onRequest({ request: request(), env });
+  assert.deepEqual(cookies.headers.getSetCookie(), ['a=1; Path=/; HttpOnly', 'b=2; Path=/; Secure']);
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: true }), {
+    headers: { 'content-type': 'application/json', 'content-length': String(512 * 1024 + 1) },
+  });
+  await assertProblem(await onRequest({ request: request(), env }), 502, 'BAD_GATEWAY');
+});
+
+test('keeps Functions routing API-only and static headers present', async () => {
   const routesPath = new URL('../public/_routes.json', import.meta.url);
   const routes = JSON.parse(await readFile(fileURLToPath(routesPath), 'utf8'));
   assert.deepEqual(routes.include, ['/api/*']);

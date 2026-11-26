@@ -83,6 +83,8 @@ class ApiSecurityAndErrorsTest {
                 .andExpect(jsonPath("$[4].id").value(5))
                 .andExpect(jsonPath("$[4].name").value("Yorkshire"))
                 .andExpect(jsonPath("$[5].name").value("North Wales"))
+                .andExpect(jsonPath("$[12].id").value(13))
+                .andExpect(jsonPath("$[12].name").value("London"))
                 .andExpect(jsonPath("$[13].id").value(14))
                 .andExpect(jsonPath("$[13].name").value("South East England"));
     }
@@ -92,7 +94,8 @@ class ApiSecurityAndErrorsTest {
         mockMvc.perform(get("/api/v1/internal"))
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"))
+                .andExpect(jsonPath("$.errorCode").doesNotExist());
 
         mockMvc.perform(get("/api/v1/energy-mix")).andExpect(status().isForbidden());
         mockMvc.perform(get("/api/energy-mix")).andExpect(status().isForbidden());
@@ -114,7 +117,7 @@ class ApiSecurityAndErrorsTest {
         var result = mockMvc.perform(post("/api/v1/energy/daily"))
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"))
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"))
                 .andExpect(jsonPath("$.traceId").isNotEmpty())
                 .andReturn();
 
@@ -154,7 +157,7 @@ class ApiSecurityAndErrorsTest {
                 .thenThrow(new com.codibly.cleanchargebackend.shared.exception.InvalidRequestException("hours outside range"));
         mockMvc.perform(get("/api/v1/planner/optimal-window").param("hours", "0"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errorCode").value("INVALID_REQUEST"));
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
     }
 
     @Test
@@ -163,13 +166,13 @@ class ApiSecurityAndErrorsTest {
                 .thenThrow(new IllegalArgumentException("unexpected internal invariant failure"));
         mockMvc.perform(get("/api/v1/planner/optimal-window").param("hours", "1"))
                 .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.errorCode").value("INTERNAL_ERROR"))
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
                 .andExpect(jsonPath("$.detail").value("The request could not be completed."));
     }
 
     @Test
     void invalidRequestHasProblemDetailsAndCorrelatedTraceId() throws Exception {
-        mockMvc.perform(get("/api/v1/planner/optimal-window").param("hours", "not-a-number"))
+        var result = mockMvc.perform(get("/api/v1/planner/optimal-window").param("hours", "not-a-number"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value("urn:cleancharge:problem:invalid_request"))
@@ -177,9 +180,16 @@ class ApiSecurityAndErrorsTest {
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.detail").exists())
                 .andExpect(jsonPath("$.instance").value("/api/v1/planner/optimal-window"))
-                .andExpect(jsonPath("$.errorCode").value("INVALID_REQUEST"))
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
                 .andExpect(jsonPath("$.traceId").isNotEmpty())
-                .andExpect(header().exists(RequestCorrelationFilter.TRACE_ID_HEADER));
+                .andExpect(jsonPath("$.errorCode").doesNotExist())
+                .andExpect(header().exists(RequestCorrelationFilter.TRACE_ID_HEADER))
+                .andReturn();
+
+        String traceId = result.getResponse().getHeader(RequestCorrelationFilter.TRACE_ID_HEADER);
+        org.assertj.core.api.Assertions.assertThat(traceId).matches("[A-Za-z0-9-]{8,64}");
+        org.assertj.core.api.Assertions.assertThat(result.getResponse().getContentAsString())
+                .contains("\"traceId\":\"" + traceId + "\"");
     }
 
     @Test
@@ -190,7 +200,7 @@ class ApiSecurityAndErrorsTest {
         mockMvc.perform(get("/api/v1/planner/optimal-window").param("hours", "1"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.errorCode").value("DEPENDENCY_UNAVAILABLE"))
+                .andExpect(jsonPath("$.code").value("DEPENDENCY_UNAVAILABLE"))
                 .andExpect(jsonPath("$.detail").value("Energy data is temporarily unavailable. Please try again later."))
                 .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("credentials"))));
     }

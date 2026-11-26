@@ -101,12 +101,12 @@ public class ApiExceptionHandler {
             HttpStatus status,
             String title,
             String detail,
-            String errorCode,
+            String code,
             HttpServletRequest request
     ) {
         return ResponseEntity.status(status)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
-                .body(problemFactory.create(status, title, detail, errorCode, request));
+                .body(problemFactory.create(status, title, detail, code, request));
     }
 
     private String traceId(HttpServletRequest request) {
