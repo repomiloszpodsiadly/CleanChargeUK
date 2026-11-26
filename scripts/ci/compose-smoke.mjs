@@ -236,6 +236,22 @@ try {
     'planner window must be current and stay within the 48-hour horizon');
   assert.equal(plannerEnd - plannerStart, planner.hours * 60 * 60 * 1000,
     'planner window must match the requested contiguous duration');
+  const fractionalDigits = planner.asOf.match(/\.(\d+)Z$/)?.[1] ?? '';
+  const hasSubMillisecondNanos = /[1-9]/.test(fractionalDigits.slice(3));
+  const alignedAsOf = plannerAsOf % (30 * 60 * 1000) === 0 && !hasSubMillisecondNanos;
+  const expectedPlannerSlots = alignedAsOf ? 96 : 95;
+  assert.equal(planner.expectedSlots, expectedPlannerSlots,
+    'planner denominator must contain only full half-hour slots in its rolling horizon');
+  assert.ok(Number.isInteger(planner.validSlots) && planner.validSlots >= 0
+    && planner.validSlots <= planner.expectedSlots, 'planner valid slot count must fit its horizon');
+  assert.ok(Number.isFinite(planner.coveragePercentage)
+    && planner.coveragePercentage >= 0 && planner.coveragePercentage <= 100,
+  'planner coverage percentage must be bounded');
+  const expectedCoverageStatus = planner.validSlots === 0 ? 'UNAVAILABLE'
+    : planner.validSlots === planner.expectedSlots ? 'COMPLETE' : 'PARTIAL';
+  assert.equal(planner.coverageStatus, expectedCoverageStatus, 'planner coverage status must match valid slots');
+  assert.ok(Math.abs(planner.coveragePercentage - planner.validSlots * 100 / planner.expectedSlots) < 0.0001,
+    'planner coverage percentage must use the reported slot denominator');
 
   const invalidPath = '/api/v1/planner/optimal-window?hours=0&regionId=6';
   const pagesInvalidResponse = await callPagesHandler(invalidPath, 'compose-pages-invalid-0001');

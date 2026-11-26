@@ -22,18 +22,10 @@ function traceIdFor(request) {
 }
 
 function safeApiPath(pathname) {
-  if (!pathname.startsWith('/api/') || pathname.includes('\\') || pathname.includes('//')) return false;
+  if (!pathname.startsWith('/api/') || pathname.includes('\\') || pathname.includes('//')
+      || pathname.includes('%') || /[\u0000-\u001f\u007f]/.test(pathname)) return false;
   for (const segment of pathname.slice(5).split('/')) {
-    let decoded;
-    try {
-      decoded = decodeURIComponent(segment);
-    } catch {
-      return false;
-    }
-    if (!segment || decoded === '.' || decoded === '..' || /[\\/\u0000-\u001f\u007f]/.test(decoded)
-        || /%(?:2f|5c|2e)/i.test(segment)) {
-      return false;
-    }
+    if (!/^[A-Za-z0-9._~-]+$/.test(segment) || segment === '.' || segment === '..') return false;
   }
   return true;
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { afterEach, test } from 'node:test';
+import { Miniflare } from 'miniflare';
 import { onRequest } from '../functions/api/[[path]].js';
 import { fileURLToPath } from 'node:url';
 
@@ -109,14 +110,38 @@ test('proxy-generated errors use canonical correlated Problem Details', async ()
   await assertProblem(insecureOrigin, 503, 'SERVICE_UNAVAILABLE');
 });
 
-test('rejects unsupported methods and encoded path traversal before fetching', async () => {
+test('rejects encoded or malformed paths after URL normalization, while preserving encoded queries', async () => {
   globalThis.fetch = async () => assert.fail('upstream must not be called');
   await assertProblem(
     await onRequest({ request: request('/api/v1/energy/regions', { method: 'OPTIONS' }), env }),
     405, 'METHOD_NOT_ALLOWED',
   );
-  await assertProblem(await onRequest({ request: request('/api/%2e%2e/admin'), env }), 400, 'INVALID_REQUEST', '/api');
-  await assertProblem(await onRequest({ request: request('/api/v1%2fadmin'), env }), 400, 'INVALID_REQUEST', '/api');
+
+  const normalizedTraversal = request('/api/%2e%2e/admin');
+  assert.equal(new URL(normalizedTraversal.url).pathname, '/admin');
+  await assertProblem(await onRequest({ request: normalizedTraversal, env }), 400, 'INVALID_REQUEST', '/api');
+
+  for (const path of [
+    '/api/v1%2fadmin',
+    '/api/v1%252fadmin',
+    '/api/v1/%252e%252e/admin',
+    '/api/v1/%zz',
+    '/api/v1//admin',
+    '/api/v1/region:one',
+  ]) {
+    await assertProblem(await onRequest({ request: request(path), env }), 400, 'INVALID_REQUEST', '/api');
+  }
+
+  let upstreamUrl;
+  globalThis.fetch = async url => {
+    upstreamUrl = url;
+    return Response.json({ ok: true });
+  };
+  await onRequest({
+    request: request('/api/v1/items?slash=%2F&dot=%2E%2E&nested=%252f'),
+    env,
+  });
+  assert.equal(upstreamUrl, 'https://backend.example/api/v1/items?slash=%2F&dot=%2E%2E&nested=%252f');
 });
 
 test('rejects oversized request bodies', async () => {
@@ -148,6 +173,16 @@ test('preserves only same-origin redirects to canonical API paths', async () => 
 
   globalThis.fetch = async () => new Response(null, { status: 302, headers: { location: 'https://backend.example/admin' } });
   await assertProblem(await onRequest({ request: request(), env }), 502, 'BAD_GATEWAY');
+
+  for (const location of [
+    '/api/v1/%252fadmin',
+    '/api/v1/%252e%252e/admin',
+    '/api/v1/%zz',
+    'https://user@backend.example/api/v1/items',
+  ]) {
+    globalThis.fetch = async () => new Response(null, { status: 302, headers: { location } });
+    await assertProblem(await onRequest({ request: request(), env }), 502, 'BAD_GATEWAY');
+  }
 });
 
 test('handles HEAD, 204 and 304 without JSON body or redirect validation', async () => {
@@ -227,23 +262,57 @@ test('maps fetch and response-body timeouts to sanitized 504 errors', async () =
   assert.doesNotMatch(JSON.stringify(bodyProblem), /private body timeout/);
 });
 
-test('preserves the Workers getAll multiple-cookie API and enforces response bounds', async () => {
-  globalThis.fetch = async () => {
-    const response = new Response(JSON.stringify({ ok: true }), {
-      headers: { 'content-type': 'application/json' },
-    });
-    response.headers.getAll = name => name.toLowerCase() === 'set-cookie'
-      ? ['a=1; Path=/; HttpOnly', 'b=2; Path=/; Secure']
-      : assert.fail(`unexpected getAll header: ${name}`);
-    return response;
-  };
-  const cookies = await onRequest({ request: request(), env });
-  assert.deepEqual(cookies.headers.getSetCookie(), ['a=1; Path=/; HttpOnly', 'b=2; Path=/; Secure']);
-
+test('enforces response bounds', async () => {
   globalThis.fetch = async () => new Response(JSON.stringify({ ok: true }), {
     headers: { 'content-type': 'application/json', 'content-length': String(512 * 1024 + 1) },
   });
   await assertProblem(await onRequest({ request: request(), env }), 502, 'BAD_GATEWAY');
+});
+
+test('runs the production proxy in local workerd and preserves real Workers cookie fields', async () => {
+  const miniflare = new Miniflare({
+    scriptPath: fileURLToPath(new URL('./workers-runtime-entry.mjs', import.meta.url)),
+    modulesRoot: fileURLToPath(new URL('../', import.meta.url)),
+    modules: true,
+    modulesRules: [{ type: 'ESModule', include: ['**/*.js'] }],
+    compatibilityDate: '2026-08-06',
+    bindings: { BACKEND_ORIGIN: 'https://backend.example' },
+  });
+  try {
+    const response = await miniflare.dispatchFetch(
+      'https://frontend.example/api/v1/items?cursor=a%20b&nested=%252f',
+      { headers: { 'x-trace-id': 'runtime-trace-1234' } },
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('x-trace-id'), 'workers-trace-1234');
+    assert.deepEqual(response.headers.getSetCookie(), [
+      'session=one; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/; Secure; HttpOnly; SameSite=Lax',
+      'refresh=two; Max-Age=900; Path=/api; Secure; HttpOnly; SameSite=Strict',
+    ]);
+    assert.deepEqual(await response.json(), {
+      ok: true,
+      method: 'GET',
+      path: '/api/v1/items',
+      query: '?cursor=a%20b&nested=%252f',
+      traceId: 'runtime-trace-1234',
+    });
+
+    const encodedPath = await miniflare.dispatchFetch(
+      'https://frontend.example/api/v1/%252fadmin',
+    );
+    await assertProblem(encodedPath, 400, 'INVALID_REQUEST', '/api');
+
+    const problemResponse = await miniflare.dispatchFetch(
+      'https://frontend.example/api/v1/error',
+      { headers: { 'x-trace-id': 'client-trace-5678' } },
+    );
+    await assertProblem(problemResponse, 422, 'INVALID_REQUEST', '/api/v1/error');
+    assert.equal(problemResponse.headers.get('x-trace-id'), 'workers-problem-1234');
+    console.log('Local Workers runtime: Miniflare 4.20260730.0 / workerd 1.20260730.1, compatibility date 2026-08-06');
+  } finally {
+    await miniflare.dispose();
+  }
 });
 
 test('keeps Functions routing API-only and static headers present', async () => {
