@@ -5,14 +5,22 @@ import org.springframework.boot.test.context.ConfigDataApplicationContextInitial
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
+import org.springframework.mock.env.MockEnvironment;
+
+import javax.sql.DataSource;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 class ProductionConfigurationValidatorTest {
 
     private static final String VALID_DATABASE_URL =
-            "jdbc:postgresql://direct.example/cleancharge?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory";
+            "jdbc:postgresql://direct.example/cleancharge?sslmode=verify-full";
+    private static final AtomicBoolean DATA_SOURCE_CREATED = new AtomicBoolean();
 
     private final ApplicationContextRunner productionContext = new ApplicationContextRunner()
             .withUserConfiguration(ValidatorOnlyConfiguration.class)
@@ -37,7 +45,7 @@ class ProductionConfigurationValidatorTest {
                         "CARBON_API_BASE_URL=https://api.carbonintensity.org.uk")
                 .run(context -> org.assertj.core.api.Assertions.assertThat(context)
                         .hasFailed()
-                        .getFailure().hasRootCauseMessage("APP_PUBLIC_ORIGIN is required"));
+                        .getFailure().hasMessage("APP_PUBLIC_ORIGIN is required"));
 
         productionContext.withPropertyValues(
                         "APP_PUBLIC_ORIGIN=https://cleancharge.example",
@@ -47,7 +55,7 @@ class ProductionConfigurationValidatorTest {
                         "CARBON_API_BASE_URL=https://api.carbonintensity.org.uk")
                 .run(context -> org.assertj.core.api.Assertions.assertThat(context)
                         .hasFailed()
-                        .getFailure().hasRootCauseMessage("SPRING_DATASOURCE_URL must set sslmode=verify-full"));
+                        .getFailure().hasMessage("SPRING_DATASOURCE_URL must set sslmode=verify-full"));
     }
 
     @Test
@@ -60,8 +68,11 @@ class ProductionConfigurationValidatorTest {
 
     @Test
     void acceptsProductionOriginDatabaseTlsAndCanonicalProviderUrl() {
-        assertThatCode(() -> new ProductionConfigurationValidator(
-                "https://cleancharge.example", VALID_DATABASE_URL, "https://api.carbonintensity.org.uk"))
+        assertThatCode(() -> {
+            ProductionConfigurationValidator.validatePublicOrigin("https://cleancharge.example");
+            ProductionConfigurationValidator.validateDatasourceUrl(VALID_DATABASE_URL);
+            ProductionConfigurationValidator.validateCarbonApiUrl("https://api.carbonintensity.org.uk");
+        })
                 .doesNotThrowAnyException();
     }
 
@@ -82,11 +93,89 @@ class ProductionConfigurationValidatorTest {
                 "jdbc:postgresql://user:password@db.example/cleancharge?sslmode=verify-full",
                 "jdbc:postgresql://db.example/cleancharge?sslmode=require",
                 "jdbc:postgresql://db.example/cleancharge?sslmode=verify-full&sslmode=verify-full",
-                "jdbc:postgresql://db.example/cleancharge?sslmode=verify-full&password=secret"}) {
+                "jdbc:postgresql://db.example/cleancharge?sslmode=verify-full&password=TOP_SECRET",
+                "jdbc:postgresql://db.example/cleancharge?%73slmode=verify-full",
+                "jdbc:postgresql://db.example/cleancharge?SSLmode=verify-full",
+                "jdbc:postgresql://db.example/cleancharge?sslmode=verify%2dfull",
+                "jdbc:postgresql://db.example/cleancharge?sslmode=verify-full&sslfactory=untrusted.Factory",
+                "jdbc:postgresql://db.example/cleancharge?sslmode=verify-full&sslhostnameverifier=untrusted.Verifier",
+                "jdbc:postgresql://db.example/cleancharge?sslmode=verify-full&ssl=true",
+                "jdbc:postgresql://db.example/cleancharge?sslmode=verify-full&%73slmode=require",
+                "jdbc:postgresql://db.example/cleancharge?sslmode=verify-full&%70assword=TOP_SECRET",
+                "jdbc:postgresql://db.example/cleancharge?sslmode=verify%ZZ",
+                "jdbc:postgresql://db.example/cleancharge?sslmode=verify-full&"}) {
             assertThatThrownBy(() -> ProductionConfigurationValidator.validateDatasourceUrl(url))
                     .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("SPRING_DATASOURCE_URL");
+                    .hasMessageContaining("SPRING_DATASOURCE_URL")
+                    .satisfies(error -> org.assertj.core.api.Assertions.assertThat(error.getMessage())
+                            .doesNotContain("TOP_SECRET"));
         }
+    }
+
+    @Test
+    void rejectsDatasourcePropertyOverridesThatCanChangeTheEffectiveDriverOrUrl() {
+        assertThatThrownBy(() -> ProductionConfigurationValidator.validateDatasourceOverrides(
+                new MockEnvironment().withProperty(
+                        "spring.datasource.hikari.data-source-properties.sslmode", "require")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("PostgreSQL driver properties must be configured only in SPRING_DATASOURCE_URL");
+
+        assertThatThrownBy(() -> ProductionConfigurationValidator.validateDatasourceOverrides(
+                new MockEnvironment().withProperty("spring.datasource.hikari.jdbc-url", "jdbc:postgresql://other/db")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Production datasource override is not supported: spring.datasource.hikari.jdbc-url");
+
+        assertThatThrownBy(() -> ProductionConfigurationValidator.validateDatasourceOverrides(
+                new MockEnvironment().withProperty("spring.datasource.driver-class-name", "untrusted.Driver")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Production datasource must use the PostgreSQL JDBC driver");
+
+        assertThatCode(() -> ProductionConfigurationValidator.validateDatasourceOverrides(
+                new MockEnvironment().withProperty("spring.datasource.driver-class-name", "org.postgresql.Driver")))
+                .doesNotThrowAnyException();
+
+        MockEnvironment environment = new MockEnvironment();
+        environment.getPropertySources().addFirst(new SystemEnvironmentPropertySource("test-env", Map.of(
+                "SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_SSLMODE", "require")));
+        assertThatThrownBy(() -> ProductionConfigurationValidator.validateDatasourceOverrides(environment))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("PostgreSQL driver properties must be configured only in SPRING_DATASOURCE_URL");
+
+        MockEnvironment canonicalEnvironment = new MockEnvironment();
+        canonicalEnvironment.getPropertySources().addFirst(new SystemEnvironmentPropertySource("test-env", Map.of(
+                "SPRING_DATASOURCE_HIKARI_DATASOURCEPROPERTIES_SSLMODE", "require")));
+        assertThatThrownBy(() -> ProductionConfigurationValidator.validateDatasourceOverrides(canonicalEnvironment))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("PostgreSQL driver properties must be configured only in SPRING_DATASOURCE_URL");
+
+        MockEnvironment jdbcUrlEnvironment = new MockEnvironment();
+        jdbcUrlEnvironment.getPropertySources().addFirst(new SystemEnvironmentPropertySource("test-env", Map.of(
+                "SPRING_DATASOURCE_HIKARI_JDBCURL", "jdbc:postgresql://other/db")));
+        assertThatThrownBy(() -> ProductionConfigurationValidator.validateDatasourceOverrides(jdbcUrlEnvironment))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Production datasource override is not supported: spring.datasource.hikari.jdbc-url");
+
+        MockEnvironment validDriverEnvironment = new MockEnvironment();
+        validDriverEnvironment.getPropertySources().addFirst(new SystemEnvironmentPropertySource("test-env", Map.of(
+                "SPRING_DATASOURCE_DRIVERCLASSNAME", "org.postgresql.Driver")));
+        assertThatCode(() -> ProductionConfigurationValidator.validateDatasourceOverrides(validDriverEnvironment))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void rejectsUnsafeConfigurationBeforeDatasourceBeansCanInitialize() {
+        DATA_SOURCE_CREATED.set(false);
+        productionContext.withPropertyValues(
+                        "APP_PUBLIC_ORIGIN=https://cleancharge.example",
+                        "SPRING_DATASOURCE_URL=jdbc:postgresql://direct.example/cleancharge?sslmode=require",
+                        "SPRING_DATASOURCE_USERNAME=ci-user",
+                        "SPRING_DATASOURCE_PASSWORD=ci-only-placeholder",
+                        "CARBON_API_BASE_URL=https://api.carbonintensity.org.uk")
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context)
+                        .hasFailed()
+                        .getFailure().hasMessage("SPRING_DATASOURCE_URL must set sslmode=verify-full"));
+
+        org.assertj.core.api.Assertions.assertThat(DATA_SOURCE_CREATED).isFalse();
     }
 
     @Test
@@ -101,5 +190,11 @@ class ProductionConfigurationValidatorTest {
 
     @Configuration(proxyBeanMethods = false)
     @Import(ProductionConfigurationValidator.class)
-    static class ValidatorOnlyConfiguration {}
+    static class ValidatorOnlyConfiguration {
+        @org.springframework.context.annotation.Bean
+        DataSource dataSource() {
+            DATA_SOURCE_CREATED.set(true);
+            return mock(DataSource.class);
+        }
+    }
 }
