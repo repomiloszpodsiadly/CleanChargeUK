@@ -39,6 +39,7 @@ class ArchitectureRulesTest {
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "org.springframework..",
                         "com.fasterxml.jackson..",
+                        "tools.jackson..",
                         "..api..",
                         "..infrastructure.."
                 )

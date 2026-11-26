@@ -12,6 +12,12 @@ services:
     healthCheckPath: /actuator/health/readiness
     maxShutdownDelaySeconds: 30
     envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
+      - key: APP_PUBLIC_ORIGIN
+        sync: false
+      - key: CARBON_API_BASE_URL
+        value: https://api.carbonintensity.org.uk
       - key: JAVA_TOOL_OPTIONS
         value: -XX:MaxRAMPercentage=50.0 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
       - key: SPRING_DATASOURCE_URL
