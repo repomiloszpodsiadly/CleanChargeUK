@@ -28,7 +28,6 @@
 .overview__eyebrow span { margin-right: 0.4rem; color: var(--cc-primary); font-size: 0.55rem; vertical-align: 0.1em; }
 
 .overview h1 {
-  max-width: 760px;
   margin: 0;
   font-size: clamp(2rem, 4.3vw, 3.55rem);
   font-weight: 720;
@@ -103,7 +102,6 @@
 .section-heading h2 { margin: 0; font-size: clamp(1.1rem, 1.7vw, 1.4rem); letter-spacing: -0.025em; }
 
 .source-stamp { color: var(--cc-muted); font-size: 0.7rem; text-align: right; font-variant-numeric: tabular-nums; }
-
 .current-card__mix {
   display: grid;
   grid-template-columns: minmax(140px, 0.33fr) minmax(0, 1fr);
@@ -118,6 +116,7 @@
 .current-card__empty { margin: 1rem 0 0; color: var(--cc-muted); font-size: 0.85rem; line-height: 1.55; }
 .section-heading { margin-bottom: 1rem; }
 .section-heading__aside { max-width: 360px; margin: 0; color: var(--cc-muted); font-size: 0.72rem; text-align: right; }
+.section-heading__actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem; }
 
 .day-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.85rem; margin-top: 0.9rem; }
 
@@ -138,8 +137,6 @@
 
 .state-message--error { border-color: rgba(251, 113, 133, 0.24); color: #fda4af; }
 .state-message--partial { border-color: rgba(250, 204, 21, 0.2); color: #e8d184; }
-.state-message--empty { color: var(--cc-muted); }
-
 .retry-button {
   flex: 0 0 auto;
   min-height: 38px;
@@ -162,7 +159,6 @@
 
 @media (max-width: 720px) {
   .overview__hero { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
-  .region-control { max-width: 100%; }
   .day-grid { grid-template-columns: minmax(0, 1fr); }
   .current-card__mix { grid-template-columns: minmax(0, 1fr); gap: 0.9rem; }
 }
@@ -172,5 +168,6 @@
   .section-heading { align-items: flex-start; flex-direction: column; }
   .source-stamp,
   .section-heading__aside { text-align: left; }
+  .section-heading__actions { align-items: flex-start; flex-direction: column; }
   .state-message { align-items: flex-start; flex-direction: column; }
 }

@@ -1,4 +1,10 @@
-import { addCalendarDays, formatLondonInstant, londonDateKey } from './london-time';
+import {
+  addCalendarDays,
+  formatLondonInstant,
+  halfHourSnapshotEnd,
+  londonDateKey,
+  nextLondonMidnight,
+} from './london-time';
 
 describe('London time helpers', () => {
   it('distinguishes the repeated autumn hour with GMT and BST', () => {
@@ -22,6 +28,24 @@ describe('London time helpers', () => {
     expect(londonDateKey('2025-01-01T23:30:00Z')).toBe('2025-01-01');
     expect(addCalendarDays('2025-03-29', 1)).toBe('2025-03-30');
     expect(addCalendarDays('2025-10-25', 1)).toBe('2025-10-26');
+  });
+
+  it('expires half-hour snapshots at the next exact UTC slot boundary', () => {
+    expect(halfHourSnapshotEnd('2030-01-01T10:00:00Z')).toBe(Date.parse('2030-01-01T10:30:00Z'));
+    expect(halfHourSnapshotEnd('2030-01-01T10:29:59.999Z')).toBe(Date.parse('2030-01-01T10:30:00Z'));
+    expect(halfHourSnapshotEnd('2030-01-01T10:30:00Z')).toBe(Date.parse('2030-01-01T11:00:00Z'));
+    expect(halfHourSnapshotEnd('invalid')).toBeNull();
+  });
+
+  it('finds the next London midnight across GMT/BST changes', () => {
+    expect(nextLondonMidnight(Date.parse('2025-03-29T23:00:00Z')))
+      .toBe(Date.parse('2025-03-30T00:00:00Z'));
+    expect(nextLondonMidnight(Date.parse('2025-03-30T22:30:00Z')))
+      .toBe(Date.parse('2025-03-30T23:00:00Z'));
+    expect(nextLondonMidnight(Date.parse('2025-10-25T22:30:00Z')))
+      .toBe(Date.parse('2025-10-25T23:00:00Z'));
+    expect(nextLondonMidnight(Date.parse('2025-10-26T23:30:00Z')))
+      .toBe(Date.parse('2025-10-27T00:00:00Z'));
   });
 
   it('rejects malformed instants and impossible calendar dates', () => {

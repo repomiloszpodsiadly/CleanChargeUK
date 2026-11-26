@@ -35,9 +35,6 @@ public class OptimalChargingWindowService {
         if (regionId != null) {
             region = CiRegion.findById(regionId)
                     .orElseThrow(() -> new InvalidRequestException("regionId must identify a supported DNO region"));
-            if (!region.isDnoRegion()) {
-                throw new InvalidRequestException("regionId must identify a supported DNO region");
-            }
         }
         Instant from = floorToSlot(asOf);
         Instant horizon = asOf.plus(Duration.ofHours(48));
@@ -49,7 +46,7 @@ public class OptimalChargingWindowService {
         ChargingWindow window = OptimalChargingWindowCalculator.calculate(hours, slots, asOf);
         String label = regionId == null ? "NATIONAL" : region.getShortName();
         return new OptimalChargingWindow(regionId, label, asOf, hours, window.status(), window.start(),
-                window.end(), window.averageCleanEnergyPercentage());
+                window.end(), window.averageCleanEnergyPercentage(), window.coverage());
     }
 
     private static Instant floorToSlot(Instant value) {

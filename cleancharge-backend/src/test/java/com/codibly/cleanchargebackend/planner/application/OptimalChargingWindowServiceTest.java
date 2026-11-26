@@ -61,6 +61,9 @@ class OptimalChargingWindowServiceTest {
         assertThat(result.hours()).isEqualTo(1);
         assertThat(result.start()).isNull();
         assertThat(result.averageCleanEnergyPercentage()).isNull();
+        assertThat(result.coverage().expectedSlots()).isEqualTo(95);
+        assertThat(result.coverage().validSlots()).isZero();
+        assertThat(result.coverage().status()).isEqualTo(com.codibly.cleanchargebackend.energy.domain.EnergyDataStatus.UNAVAILABLE);
     }
 
     @Test
@@ -77,6 +80,9 @@ class OptimalChargingWindowServiceTest {
         assertThat(result.status()).isEqualTo(WindowStatus.AVAILABLE);
         assertThat(result.start()).isEqualTo(Instant.parse("2025-01-01T00:30:00Z"));
         assertThat(result.end()).isEqualTo(Instant.parse("2025-01-01T01:30:00Z"));
+        assertThat(result.coverage().expectedSlots()).isEqualTo(95);
+        assertThat(result.coverage().validSlots()).isEqualTo(2);
+        assertThat(result.coverage().status()).isEqualTo(com.codibly.cleanchargebackend.energy.domain.EnergyDataStatus.PARTIAL);
     }
 
     @Test

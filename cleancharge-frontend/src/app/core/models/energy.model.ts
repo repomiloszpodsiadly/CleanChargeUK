@@ -41,6 +41,10 @@ export interface OptimalWindowResponse {
   start: string | null;
   end: string | null;
   averageCleanEnergyPercentage: number | null;
+  expectedSlots: number;
+  validSlots: number;
+  coveragePercentage: number;
+  coverageStatus: EnergyDataStatus;
 }
 
 export type ResourceState<T> =

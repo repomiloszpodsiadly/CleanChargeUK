@@ -51,7 +51,56 @@ class OptimalChargingWindowCalculatorTest {
 
         ChargingWindow result = OptimalChargingWindowCalculator.calculate(1, gap, now);
 
-        assertThat(result).isEqualTo(ChargingWindow.noWindow(1));
+        assertThat(result.status()).isEqualTo(WindowStatus.NO_WINDOW);
+        assertThat(result.start()).isNull();
+        assertThat(result.coverage().expectedSlots()).isEqualTo(96);
+        assertThat(result.coverage().validSlots()).isEqualTo(2);
+        assertThat(result.coverage().status()).isEqualTo(com.codibly.cleanchargebackend.energy.domain.EnergyDataStatus.PARTIAL);
+    }
+
+    @Test
+    void reportsAlignedAndNonAlignedRollingHorizonCoverage() {
+        Instant aligned = Instant.parse("2025-01-01T00:00:00Z");
+        ChargingWindow emptyAligned = OptimalChargingWindowCalculator.calculate(1, List.of(), aligned);
+        assertThat(emptyAligned.coverage().expectedSlots()).isEqualTo(96);
+        assertThat(emptyAligned.coverage().validSlots()).isZero();
+        assertThat(emptyAligned.coverage().coveragePercentage()).isZero();
+        assertThat(emptyAligned.coverage().status())
+                .isEqualTo(com.codibly.cleanchargebackend.energy.domain.EnergyDataStatus.UNAVAILABLE);
+
+        Instant nonAligned = Instant.parse("2025-01-01T00:15:00Z");
+        List<GenerationSlot> completeGrid = slots(nonAligned.plusSeconds(900), 95, 20.0);
+        ChargingWindow complete = OptimalChargingWindowCalculator.calculate(1, completeGrid, nonAligned);
+        assertThat(complete.coverage().expectedSlots()).isEqualTo(95);
+        assertThat(complete.coverage().validSlots()).isEqualTo(95);
+        assertThat(complete.coverage().coveragePercentage()).isEqualTo(100.0);
+        assertThat(complete.coverage().status())
+                .isEqualTo(com.codibly.cleanchargebackend.energy.domain.EnergyDataStatus.COMPLETE);
+    }
+
+    @Test
+    void partialSixHourForecastCanRecommendAnAvailableOneHourWindow() {
+        Instant now = Instant.parse("2025-01-01T00:15:00Z");
+        ChargingWindow result = OptimalChargingWindowCalculator.calculate(1,
+                slots(now.plusSeconds(900), 12, 45.0), now);
+
+        assertThat(result.status()).isEqualTo(WindowStatus.AVAILABLE);
+        assertThat(result.coverage().expectedSlots()).isEqualTo(95);
+        assertThat(result.coverage().validSlots()).isEqualTo(12);
+        assertThat(result.coverage().status())
+                .isEqualTo(com.codibly.cleanchargebackend.energy.domain.EnergyDataStatus.PARTIAL);
+    }
+
+    @Test
+    void reportsACompleteZeroCleanForecastAsAvailableRatherThanNoWindow() {
+        Instant now = Instant.parse("2025-01-01T00:00:00Z");
+        ChargingWindow result = OptimalChargingWindowCalculator.calculate(1, slots(now, 96, 0.0), now);
+
+        assertThat(result.status()).isEqualTo(WindowStatus.AVAILABLE);
+        assertThat(result.averageCleanEnergyPercentage()).isZero();
+        assertThat(result.coverage().validSlots()).isEqualTo(96);
+        assertThat(result.coverage().status())
+                .isEqualTo(com.codibly.cleanchargebackend.energy.domain.EnergyDataStatus.COMPLETE);
     }
 
     @Test

@@ -17,7 +17,11 @@ public final class ChargingWindowApiMapper {
                 window.status(),
                 window.start(),
                 window.end(),
-                window.averageCleanEnergyPercentage()
+                window.averageCleanEnergyPercentage(),
+                window.coverage().expectedSlots(),
+                window.coverage().validSlots(),
+                window.coverage().coveragePercentage(),
+                window.coverage().status()
         );
     }
 }

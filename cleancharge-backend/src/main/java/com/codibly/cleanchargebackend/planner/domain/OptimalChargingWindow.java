@@ -10,5 +10,6 @@ public record OptimalChargingWindow(
         WindowStatus status,
         Instant start,
         Instant end,
-        Double averageCleanEnergyPercentage
+        Double averageCleanEnergyPercentage,
+        ForecastCoverage coverage
 ) {}

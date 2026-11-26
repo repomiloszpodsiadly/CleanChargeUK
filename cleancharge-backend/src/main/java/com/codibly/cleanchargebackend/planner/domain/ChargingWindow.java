@@ -7,9 +7,10 @@ public record ChargingWindow(
         WindowStatus status,
         Instant start,
         Instant end,
-        Double averageCleanEnergyPercentage
+        Double averageCleanEnergyPercentage,
+        ForecastCoverage coverage
 ) {
-    public static ChargingWindow noWindow(int hours) {
-        return new ChargingWindow(hours, WindowStatus.NO_WINDOW, null, null, null);
+    public static ChargingWindow noWindow(int hours, ForecastCoverage coverage) {
+        return new ChargingWindow(hours, WindowStatus.NO_WINDOW, null, null, null, coverage);
     }
 }

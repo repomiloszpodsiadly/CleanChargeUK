@@ -6,6 +6,7 @@ import com.codibly.cleanchargebackend.energy.domain.*;
 import com.codibly.cleanchargebackend.geography.api.controller.RegionCatalogController;
 import com.codibly.cleanchargebackend.planner.api.controller.ChargingWindowController;
 import com.codibly.cleanchargebackend.planner.application.OptimalChargingWindowService;
+import com.codibly.cleanchargebackend.planner.domain.ForecastCoverage;
 import com.codibly.cleanchargebackend.planner.domain.OptimalChargingWindow;
 import com.codibly.cleanchargebackend.planner.domain.WindowStatus;
 import com.codibly.cleanchargebackend.shared.config.SecurityConfig;
@@ -67,10 +68,11 @@ class ApiSecurityAndErrorsTest {
         mockMvc.perform(get("/api/v1/energy/regions")).andExpect(status().isOk());
         when(optimalChargingWindowService.findOptimalWindow(eq(1), org.mockito.ArgumentMatchers.<Integer>isNull()))
                 .thenReturn(new OptimalChargingWindow(null, "NATIONAL", asOf, 1,
-                        WindowStatus.NO_WINDOW, null, null, null));
+                        WindowStatus.NO_WINDOW, null, null, null, ForecastCoverage.of(96, 0)));
         mockMvc.perform(get("/api/v1/planner/optimal-window").param("hours", "1"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.hours").value(1));
+                .andExpect(jsonPath("$.hours").value(1))
+                .andExpect(jsonPath("$.coverageStatus").value("UNAVAILABLE"));
     }
 
     @Test

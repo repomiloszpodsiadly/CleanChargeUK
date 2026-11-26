@@ -31,7 +31,9 @@
   <section class="current-card" aria-labelledby="current-title">
     <div class="current-card__heading">
       <div>
-        <p class="section-eyebrow">Current half-hour</p>
+        <p class="section-eyebrow">
+          {{ currentSnapshotExpired ? 'Historical half-hour snapshot' : 'Current half-hour snapshot' }}
+        </p>
         <h2 id="current-title">{{ selectedRegionName }}</h2>
       </div>
       @if (dailyData; as currentData) {
@@ -40,6 +42,12 @@
         </span>
       }
     </div>
+
+    @if (currentSnapshotExpired) {
+      <p class="state-message state-message--partial" role="status">
+        This half-hour has ended. The values below are the last available snapshot, not the current grid mix.
+      </p>
+    }
 
     @if (dailyData?.currentStatus === 'COMPLETE') {
       <div class="current-card__mix">
@@ -58,6 +66,11 @@
           No valid mix for the half-hour containing this snapshot. A neighboring interval is not substituted.
         </p>
       }
+      @if (dailyData?.currentStatus === 'PARTIAL') {
+        <p class="current-card__empty" role="status">
+          The snapshot does not contain a complete half-hour mix, so no clean share is shown.
+        </p>
+      }
     }
   </section>
 
@@ -65,10 +78,25 @@
     <header class="section-heading">
       <div>
         <p class="section-eyebrow">Daily generation</p>
-        <h2 id="daily-title">Today and the next two days</h2>
+        <h2 id="daily-title">{{ dailySnapshotHeading }}</h2>
       </div>
-      <p class="section-heading__aside">Clean share: biomass · nuclear · hydro · wind · solar</p>
+      <div class="section-heading__actions">
+        <p class="section-heading__aside">Clean share: biomass · nuclear · hydro · wind · solar</p>
+        @if (dailyData) {
+          <button type="button" class="retry-button" (click)="retryDaily()">Refresh energy data</button>
+        }
+      </div>
     </header>
+
+    @if (dailySnapshotIsStale) {
+      <p class="state-message state-message--partial" role="status">
+        @if (displayDates.length > 0) {
+          These dates are from a snapshot dated {{ displayDates[0] }} and do not represent today's forecast.
+        } @else {
+          The snapshot timestamp is invalid, so these dates cannot be confirmed as today's forecast.
+        }
+      </p>
+    }
 
     @if (dailyState.kind === 'connecting' || dailyState.kind === 'loading') {
       <p class="state-message" role="status">Connecting to the energy data provider…</p>

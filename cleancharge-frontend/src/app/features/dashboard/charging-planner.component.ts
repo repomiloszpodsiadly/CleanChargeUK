@@ -2,7 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 
 import { OptimalWindowResponse, ResourceState } from '../../core/models/energy.model';
-import { formatLondonInstant } from '../../shared/london-time';
+import { formatLondonInstant, halfHourSnapshotEnd, parseLondonInstant } from '../../shared/london-time';
 
 @Component({
   selector: 'app-charging-planner',
@@ -21,9 +21,15 @@ export class ChargingPlannerComponent {
 
   get recommendationExpired(): boolean {
     if (this.state.kind !== 'ready' || this.state.data.status !== 'AVAILABLE') return false;
-    const start = Date.parse(this.state.data.start ?? '');
-    const asOf = Date.parse(this.state.data.asOf);
-    return !Number.isFinite(start) || !Number.isFinite(asOf) || start <= this.now || start <= asOf;
+    const start = parseLondonInstant(this.state.data.start);
+    const asOf = parseLondonInstant(this.state.data.asOf);
+    return start === null || asOf === null || start < asOf || this.now >= start;
+  }
+
+  get noWindowExpired(): boolean {
+    if (this.state.kind !== 'ready' || this.state.data.status !== 'NO_WINDOW') return false;
+    const snapshotEnd = halfHourSnapshotEnd(this.state.data.asOf);
+    return snapshotEnd === null || this.now >= snapshotEnd;
   }
 
   onHoursInput(event: Event): void {

@@ -1,6 +1,7 @@
 package com.codibly.cleanchargebackend.planner.api.dto;
 
 import com.codibly.cleanchargebackend.planner.domain.WindowStatus;
+import com.codibly.cleanchargebackend.energy.domain.EnergyDataStatus;
 import java.time.Instant;
 
 public record OptimalChargingWindowResponseDto(
@@ -12,5 +13,9 @@ public record OptimalChargingWindowResponseDto(
         WindowStatus status,
         Instant start,
         Instant end,
-        Double averageCleanEnergyPercentage
+        Double averageCleanEnergyPercentage,
+        int expectedSlots,
+        int validSlots,
+        double coveragePercentage,
+        EnergyDataStatus coverageStatus
 ) {}

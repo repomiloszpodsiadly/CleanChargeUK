@@ -1,7 +1,7 @@
 import { ChangeDetectorRef, Component, DestroyRef, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import {
-  BehaviorSubject, Subject, catchError, combineLatest, distinctUntilChanged, filter, fromEvent, interval, map, of,
+  BehaviorSubject, Subject, catchError, combineLatest, distinctUntilChanged, filter, fromEvent, map, of,
   startWith, switchMap, timeout, timer,
 } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -13,14 +13,20 @@ import {
   ResourceState,
 } from '../../core/models/energy.model';
 import { EnergyApiService } from '../../core/services/energy-api.service';
-import { addCalendarDays, formatLondonInstant as formatLondonTimestamp, londonDateKey } from '../../shared/london-time';
+import {
+  addCalendarDays,
+  formatLondonInstant as formatLondonTimestamp,
+  halfHourSnapshotEnd,
+  londonDateKey,
+  nextLondonMidnight,
+  parseLondonInstant,
+} from '../../shared/london-time';
 import { ChargingPlannerComponent } from './charging-planner.component';
 import { EnergyDayCardComponent } from './energy-day-card.component';
 import { EnergyMixVisualizationComponent } from './energy-mix-visualization.component';
 
 const API_TIMEOUT_MS = 95_000;
 const PLANNER_DEBOUNCE_MS = 180;
-const CLOCK_REFRESH_MS = 30_000;
 
 interface PlannerSelection {
   regionId: number | null;
@@ -48,6 +54,7 @@ export class DashboardComponent implements OnInit {
   private readonly plannerRequests = new Subject<PlannerRequest>();
   private readonly energyApi = inject(EnergyApiService);
   private plannerSelection: PlannerSelection = { regionId: null, hours: 3 };
+  private clockTimer: ReturnType<typeof setTimeout> | null = null;
 
   now = Date.now();
   regionsLoading = true;
@@ -62,14 +69,13 @@ export class DashboardComponent implements OnInit {
     this.loadRegions();
     this.loadDailyMix();
     this.loadPlanner();
-    interval(CLOCK_REFRESH_MS)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.refreshLocalClock());
+    this.destroyRef.onDestroy(() => this.clearClockTimer());
     if (typeof document !== 'undefined') {
       fromEvent(document, 'visibilitychange')
         .pipe(filter(() => document.visibilityState === 'visible'), takeUntilDestroyed(this.destroyRef))
         .subscribe(() => this.refreshLocalClock());
     }
+    this.refreshLocalClock();
   }
 
   get selectedRegionName(): string {
@@ -92,6 +98,31 @@ export class DashboardComponent implements OnInit {
     return second === null || third === null ? [] : [first, second, third];
   }
 
+  get currentSnapshotExpired(): boolean {
+    const data = this.dailyData;
+    if (data === null || data.currentStatus !== 'COMPLETE') return false;
+    const slotEnd = halfHourSnapshotEnd(data.asOf);
+    return slotEnd === null || this.now >= slotEnd;
+  }
+
+  get dailySnapshotIsForToday(): boolean {
+    const data = this.dailyData;
+    if (data === null) return true;
+    const snapshotDate = londonDateKey(data.asOf);
+    const today = londonDateKey(new Date(this.now).toISOString());
+    return snapshotDate !== null && snapshotDate === today;
+  }
+
+  get dailySnapshotHeading(): string {
+    if (this.dailyData === null || this.dailySnapshotIsForToday) return 'Today and the next two days';
+    const snapshotDate = londonDateKey(this.dailyData.asOf);
+    return snapshotDate === null ? 'Snapshot dates with unknown timestamp' : `Snapshot dates from ${snapshotDate}`;
+  }
+
+  get dailySnapshotIsStale(): boolean {
+    return this.dailyData !== null && !this.dailySnapshotIsForToday;
+  }
+
   dayForDate(date: string) {
     return this.dailyData?.days.find((day) => day.date === date) ?? null;
   }
@@ -104,6 +135,7 @@ export class DashboardComponent implements OnInit {
     this.regionSelection.next(regionId);
     this.plannerSelection = { ...this.plannerSelection, regionId };
     this.plannerRequests.next({ selection: this.plannerSelection, immediate: true, force: false });
+    this.refreshLocalClock();
   }
 
   onRegionChange(event: Event): void {
@@ -122,16 +154,19 @@ export class DashboardComponent implements OnInit {
     this.plannerState = { kind: 'connecting' };
     this.plannerSelection = { ...this.plannerSelection, hours };
     this.plannerRequests.next({ selection: this.plannerSelection, immediate: false, force: false });
+    this.refreshLocalClock();
   }
 
   retryDaily(): void {
     this.dailyState = { kind: 'connecting' };
     this.retryDailyRequest.next();
+    this.refreshLocalClock();
   }
 
   retryPlanner(): void {
     this.plannerState = { kind: 'connecting' };
     this.plannerRequests.next({ selection: this.plannerSelection, immediate: true, force: true });
+    this.refreshLocalClock();
   }
 
   retryRegions(): void {
@@ -184,7 +219,7 @@ export class DashboardComponent implements OnInit {
       )
       .subscribe((state) => {
         this.dailyState = state;
-        this.changeDetectorRef.markForCheck();
+        this.refreshLocalClock();
       });
   }
 
@@ -217,13 +252,47 @@ export class DashboardComponent implements OnInit {
       )
       .subscribe((state) => {
         this.plannerState = state;
-        this.changeDetectorRef.markForCheck();
+        this.refreshLocalClock();
       });
   }
 
   private refreshLocalClock(): void {
     this.now = Date.now();
     this.changeDetectorRef.markForCheck();
+    this.scheduleNextClockRefresh();
+  }
+
+  private scheduleNextClockRefresh(): void {
+    this.clearClockTimer();
+    const boundaries: number[] = [];
+    const midnight = this.dailyData === null ? null : nextLondonMidnight(this.now);
+    if (midnight !== null) boundaries.push(midnight);
+
+    const daily = this.dailyData;
+    if (daily?.currentStatus === 'COMPLETE') {
+      const slotEnd = halfHourSnapshotEnd(daily.asOf);
+      if (slotEnd !== null && slotEnd > this.now) boundaries.push(slotEnd);
+    }
+
+    if (this.plannerState.kind === 'ready') {
+      const data = this.plannerState.data;
+      if (data.status === 'AVAILABLE') {
+        const start = parseLondonInstant(data.start);
+        if (start !== null && start > this.now) boundaries.push(start);
+      } else {
+        const snapshotEnd = halfHourSnapshotEnd(data.asOf);
+        if (snapshotEnd !== null && snapshotEnd > this.now) boundaries.push(snapshotEnd);
+      }
+    }
+
+    if (boundaries.length === 0) return;
+    const nextBoundary = Math.min(...boundaries);
+    this.clockTimer = setTimeout(() => this.refreshLocalClock(), Math.max(1, nextBoundary - this.now));
+  }
+
+  private clearClockTimer(): void {
+    if (this.clockTimer !== null) clearTimeout(this.clockTimer);
+    this.clockTimer = null;
   }
 
   private toDailyState(data: DailyEnergyResponse): ResourceState<DailyEnergyResponse> {

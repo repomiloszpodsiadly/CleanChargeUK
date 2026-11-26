@@ -1,6 +1,5 @@
 package com.codibly.cleanchargebackend.planner.domain;
 
-import com.codibly.cleanchargebackend.energy.domain.FuelType;
 import com.codibly.cleanchargebackend.energy.domain.GenerationSlot;
 import com.codibly.cleanchargebackend.energy.domain.GenerationSlotPolicy;
 
@@ -15,6 +14,7 @@ import java.util.Objects;
 public final class OptimalChargingWindowCalculator {
 
     private static final MathContext AVERAGE_CONTEXT = MathContext.DECIMAL128;
+    private static final Duration SLOT_DURATION = Duration.ofMinutes(30);
 
     private OptimalChargingWindowCalculator() {}
 
@@ -26,9 +26,13 @@ public final class OptimalChargingWindowCalculator {
         if (hours < 1 || hours > 6) throw new IllegalArgumentException("hours must be between 1 and 6");
         Objects.requireNonNull(input, "input");
         Objects.requireNonNull(now, "now");
-        List<Interval> intervals = GenerationSlotPolicy.normalize(input, now, now.plus(Duration.ofHours(48)))
-                .slots().stream()
-                .map(slot -> new Interval(slot, cleanShare(slot)))
+        Instant horizonEnd = now.plus(Duration.ofHours(48));
+        int expectedSlots = expectedSlots(now, horizonEnd);
+        List<GenerationSlot> eligibleSlots = GenerationSlotPolicy.normalize(input, now, horizonEnd).slots();
+        ForecastCoverage coverage = ForecastCoverage.of(expectedSlots, eligibleSlots.size());
+        List<Interval> intervals = eligibleSlots
+                .stream()
+                .map(slot -> new Interval(slot, slot.cleanEnergyShare()))
                 .toList();
         int requiredSlots = hours * 2;
         BigDecimal rollingSum = BigDecimal.ZERO;
@@ -54,16 +58,25 @@ public final class OptimalChargingWindowCalculator {
                 }
             }
         }
-        if (bestSum == null) return ChargingWindow.noWindow(hours);
+        if (bestSum == null) return ChargingWindow.noWindow(hours, coverage);
         double average = bestSum.divide(BigDecimal.valueOf(requiredSlots), AVERAGE_CONTEXT).doubleValue();
-        return new ChargingWindow(hours, WindowStatus.AVAILABLE, bestStart, bestEnd, average);
+        return new ChargingWindow(hours, WindowStatus.AVAILABLE, bestStart, bestEnd, average, coverage);
     }
 
-    private static BigDecimal cleanShare(GenerationSlot slot) {
-        return slot.fuelShare().entrySet().stream()
-                .filter(entry -> entry.getKey().isClean())
-                .map(entry -> BigDecimal.valueOf(entry.getValue()))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    private static int expectedSlots(Instant asOf, Instant horizonEnd) {
+        Instant firstEligibleStart = ceilToSlot(asOf);
+        Instant lastEligibleEnd = floorToSlot(horizonEnd);
+        return Math.toIntExact(Duration.between(firstEligibleStart, lastEligibleEnd).dividedBy(SLOT_DURATION));
+    }
+
+    private static Instant floorToSlot(Instant value) {
+        long slotSeconds = SLOT_DURATION.toSeconds();
+        return Instant.ofEpochSecond(Math.floorDiv(value.getEpochSecond(), slotSeconds) * slotSeconds);
+    }
+
+    private static Instant ceilToSlot(Instant value) {
+        Instant floor = floorToSlot(value);
+        return floor.equals(value) ? value : floor.plus(SLOT_DURATION);
     }
 
     private record Interval(GenerationSlot slot, BigDecimal cleanShare) {}

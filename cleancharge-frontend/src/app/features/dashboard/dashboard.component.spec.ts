@@ -43,6 +43,7 @@ describe('DashboardComponent', () => {
     source: 'fixture', region: 'NATIONAL', regionId: null, asOf: '2030-01-01T12:00:00Z', hours,
     status: 'AVAILABLE', start: '2030-01-01T13:00:00Z', end: '2030-01-01T16:00:00Z',
     averageCleanEnergyPercentage: 72.5,
+    expectedSlots: 96, validSlots: 12, coveragePercentage: 12 * 100 / 96, coverageStatus: 'PARTIAL',
   });
 
   const apiMock = {
@@ -86,6 +87,8 @@ describe('DashboardComponent', () => {
     expect(component.dailyState.kind).toBe('partial');
     expect(component.displayDates).toEqual(['2025-01-01', '2025-01-02', '2025-01-03']);
     expect(fixture.nativeElement.textContent).toContain('Comparison is limited by incomplete coverage');
+    expect(fixture.nativeElement.textContent).toContain('Forecast coverage');
+    expect(fixture.nativeElement.textContent).toContain('Best window among the available forecast data');
   });
 
   it('keeps a valid zero distinct from an unavailable day and never substitutes the current mix', () => {
@@ -122,6 +125,7 @@ describe('DashboardComponent', () => {
   });
 
   it('recovers after an error and explicit retry repeats the same selection', () => {
+    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
     apiMock.getDaily.mockReturnValueOnce(throwError(() => new Error('provider down')));
     component.retryDaily();
     expect(component.dailyState.kind).toBe('error');
@@ -132,6 +136,19 @@ describe('DashboardComponent', () => {
     expect(apiMock.getDaily).toHaveBeenLastCalledWith(null);
     expect(component.dailyData?.source).toBe('recovered');
     expect(component.dailyState.kind).toBe('partial');
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
+  });
+
+  it('offers manual refresh for successful daily data and calls only the daily endpoint', () => {
+    component.selectRegion(13);
+    const dailyCalls = apiMock.getDaily.mock.calls.length;
+    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
+    const refreshButton = fixture.nativeElement.querySelector('.section-heading__actions button') as HTMLButtonElement;
+    refreshButton.click();
+
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls + 1);
+    expect(apiMock.getDaily).toHaveBeenLastCalledWith(13);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
   });
 
   it('requests the exact selected duration and renders NO_WINDOW without a nearby substitute', () => {
@@ -148,7 +165,7 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
 
     expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(5, null);
-    expect(fixture.nativeElement.textContent).toContain('No complete 5-hour window is available');
+    expect(fixture.nativeElement.textContent).toContain('No supported 5-hour window was found in the available forecast data');
     expect(fixture.nativeElement.textContent).not.toContain('Window for 6 hours');
   });
 
@@ -160,6 +177,130 @@ describe('DashboardComponent', () => {
 
     expect(component.displayDates).toEqual(['2025-07-02', '2025-07-03', '2025-07-04']);
     expect(component.formatLondonInstant('2025-01-01T13:00:00Z')).toContain('13:00');
+  });
+
+  it('expires the current mix exactly when its half-hour ends without making another request', () => {
+    vi.setSystemTime(new Date('2030-01-01T10:15:00Z'));
+    const snapshot = partialDaily();
+    snapshot.asOf = '2030-01-01T10:00:00Z';
+    apiMock.getDaily.mockReturnValue(of(snapshot));
+    component.retryDaily();
+    fixture.detectChanges();
+
+    expect(component.currentSnapshotExpired).toBe(false);
+    expect(fixture.nativeElement.textContent).toContain('Current half-hour snapshot');
+    const dailyCalls = apiMock.getDaily.mock.calls.length;
+    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
+
+    vi.advanceTimersByTime(15 * 60 * 1000);
+    fixture.detectChanges();
+
+    expect(component.now).toBe(Date.parse('2030-01-01T10:30:00Z'));
+    expect(component.currentSnapshotExpired).toBe(true);
+    expect(fixture.nativeElement.textContent).toContain('Historical half-hour snapshot');
+    expect(fixture.nativeElement.textContent).toContain('not the current grid mix');
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
+  });
+
+  it('relabels daily snapshot dates at London midnight', () => {
+    vi.setSystemTime(new Date('2030-01-01T23:45:00Z'));
+    const snapshot = partialDaily();
+    snapshot.asOf = '2030-01-01T23:30:00Z';
+    apiMock.getDaily.mockReturnValue(of(snapshot));
+    component.retryDaily();
+    fixture.detectChanges();
+
+    expect(component.dailySnapshotIsForToday).toBe(true);
+    expect(fixture.nativeElement.textContent).toContain('Today and the next two days');
+
+    vi.advanceTimersByTime(15 * 60 * 1000);
+    fixture.detectChanges();
+
+    expect(component.now).toBe(Date.parse('2030-01-02T00:00:00Z'));
+    expect(component.dailySnapshotIsStale).toBe(true);
+    expect(fixture.nativeElement.textContent).toContain('Snapshot dates from 2030-01-01');
+    expect(fixture.nativeElement.textContent).toContain("do not represent today's forecast");
+  });
+
+  it('marks an AVAILABLE response stale immediately when it arrives after its start', () => {
+    apiMock.getOptimalWindow.mockReturnValue(of({
+      ...availablePlanner(),
+      asOf: '2030-01-01T11:00:00Z',
+      start: '2030-01-01T11:30:00Z',
+      end: '2030-01-01T14:30:00Z',
+    }));
+    component.retryPlanner();
+    fixture.detectChanges();
+
+    expect(component.plannerState.kind).toBe('ready');
+    expect(fixture.nativeElement.textContent).toContain('This recommendation has expired');
+    expect(fixture.nativeElement.textContent).not.toContain('Average clean generation');
+  });
+
+  it('does not treat invalid recommendation timestamps as fresh', () => {
+    apiMock.getOptimalWindow.mockReturnValue(of({
+      ...availablePlanner(),
+      asOf: 'not-an-instant',
+      start: '2030-01-01T13:00:00Z',
+    }));
+    component.retryPlanner();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('This recommendation has expired');
+    expect(fixture.nativeElement.textContent).not.toContain('Average clean generation');
+  });
+
+  it('expires NO_WINDOW at the snapshot half-hour boundary and refreshes only the planner', () => {
+    vi.setSystemTime(new Date('2030-01-01T10:15:00Z'));
+    apiMock.getOptimalWindow.mockReturnValue(of({
+      ...availablePlanner(),
+      asOf: '2030-01-01T10:00:00Z',
+      status: 'NO_WINDOW',
+      start: null,
+      end: null,
+      averageCleanEnergyPercentage: null,
+      coverageStatus: 'COMPLETE',
+    }));
+    component.retryPlanner();
+    fixture.detectChanges();
+
+    expect(component.plannerState.kind).toBe('ready');
+    expect(fixture.nativeElement.textContent).toContain('No complete 3-hour window was found');
+    expect(fixture.nativeElement.textContent).toContain('Refresh planner');
+    const dailyCalls = apiMock.getDaily.mock.calls.length;
+    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
+
+    vi.advanceTimersByTime(15 * 60 * 1000);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('This no-window result is based on an expired snapshot');
+    const refreshButton = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.trim() === 'Refresh planner') as HTMLButtonElement;
+    refreshButton.click();
+
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls + 1);
+    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(3, null);
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
+  });
+
+  it('lets a successful planner result refresh only its endpoint with the selected inputs', () => {
+    component.selectRegion(13);
+    component.onHoursChange(5);
+    vi.advanceTimersByTime(200);
+    const dailyCalls = apiMock.getDaily.mock.calls.length;
+    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
+    fixture.detectChanges();
+
+    const refreshButton = Array.from(
+      fixture.nativeElement.querySelectorAll('.planner-result__actions button') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.trim() === 'Refresh planner') as HTMLButtonElement;
+    refreshButton.click();
+
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls + 1);
+    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(5, 13);
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
   });
 
   it('uses the accessible native selector to request a catalog region', () => {
@@ -242,18 +383,22 @@ describe('DashboardComponent', () => {
     expect(component.now).toBe(Date.parse('2030-01-01T13:00:00.000Z'));
     expect(fixture.nativeElement.textContent).toContain('This recommendation has expired');
     expect(fixture.nativeElement.textContent).not.toContain('Average clean generation');
-    expect(fixture.nativeElement.querySelector('button')?.textContent).toContain('Refresh planner');
+    expect(fixture.nativeElement.querySelector('.planner-result__error button')?.textContent).toContain('Refresh planner');
     expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
     expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
   });
 
   it('refreshes its local clock when a background tab becomes visible and cleans up timers', () => {
     const clockBefore = component.now;
+    const dailyCalls = apiMock.getDaily.mock.calls.length;
+    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
     vi.setSystemTime(new Date('2030-01-01T13:00:00Z'));
     document.dispatchEvent(new Event('visibilitychange'));
     fixture.detectChanges();
     expect(component.now).toBe(Date.now());
     expect(component.now).toBeGreaterThan(clockBefore);
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
 
     const clockAtDestroy = component.now;
     fixture.destroy();
@@ -261,5 +406,7 @@ describe('DashboardComponent', () => {
     vi.setSystemTime(new Date('2030-01-01T14:00:00Z'));
     vi.advanceTimersByTime(60_000);
     expect(component.now).toBe(clockAtDestroy);
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
   });
 });
