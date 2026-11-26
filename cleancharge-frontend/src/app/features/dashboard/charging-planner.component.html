@@ -34,7 +34,7 @@
       <p class="planner-result__message">Checking {{ hours }}-hour windows…</p>
     }
 
-    @if (state.kind === 'ready' && state.data.status === 'AVAILABLE') {
+    @if (state.kind === 'ready' && state.data.status === 'AVAILABLE' && !recommendationExpired) {
       <div class="planner-result__score">
         <span>Average clean generation</span>
         <strong>{{ state.data.averageCleanEnergyPercentage | number: '1.0-1' }}<small>%</small></strong>
@@ -44,6 +44,13 @@
         <div><dt>Ends</dt><dd>{{ formatLondonInstant(state.data.end) }} London time</dd></div>
       </dl>
       <p class="planner-result__source">{{ state.data.source }} · Snapshot {{ formatLondonInstant(state.data.asOf) }} London time</p>
+    }
+
+    @if (state.kind === 'ready' && state.data.status === 'AVAILABLE' && recommendationExpired) {
+      <div class="planner-result__error" role="status">
+        <p>This recommendation has expired. Refresh the planner to find a current window.</p>
+        <button type="button" class="retry-button" (click)="retry.emit()">Refresh planner</button>
+      </div>
     }
 
     @if (state.kind === 'ready' && state.data.status === 'NO_WINDOW') {

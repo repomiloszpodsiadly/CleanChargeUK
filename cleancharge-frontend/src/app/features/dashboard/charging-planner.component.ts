@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 
 import { OptimalWindowResponse, ResourceState } from '../../core/models/energy.model';
+import { formatLondonInstant } from '../../shared/london-time';
 
 @Component({
   selector: 'app-charging-planner',
@@ -14,8 +15,16 @@ export class ChargingPlannerComponent {
   @Input({ required: true }) hours = 3;
   @Input({ required: true }) state: ResourceState<OptimalWindowResponse> = { kind: 'connecting' };
   @Input() regionName = 'Great Britain';
+  @Input() now = Date.now();
   @Output() hoursChange = new EventEmitter<number>();
   @Output() retry = new EventEmitter<void>();
+
+  get recommendationExpired(): boolean {
+    if (this.state.kind !== 'ready' || this.state.data.status !== 'AVAILABLE') return false;
+    const start = Date.parse(this.state.data.start ?? '');
+    const asOf = Date.parse(this.state.data.asOf);
+    return !Number.isFinite(start) || !Number.isFinite(asOf) || start <= this.now || start <= asOf;
+  }
 
   onHoursInput(event: Event): void {
     const hours = Number((event.target as HTMLInputElement).value);
@@ -23,18 +32,6 @@ export class ChargingPlannerComponent {
   }
 
   formatLondonInstant(value: string | null): string {
-    if (value === null) return '';
-    const instant = new Date(value);
-    if (Number.isNaN(instant.getTime())) return '';
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Europe/London',
-      weekday: 'short',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(instant);
+    return formatLondonInstant(value);
   }
 }

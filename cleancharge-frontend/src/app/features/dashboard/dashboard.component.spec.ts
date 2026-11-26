@@ -40,8 +40,8 @@ describe('DashboardComponent', () => {
   });
 
   const availablePlanner = (hours = 3): OptimalWindowResponse => ({
-    source: 'fixture', region: 'NATIONAL', regionId: null, asOf: '2025-01-01T12:00:00Z', hours,
-    status: 'AVAILABLE', start: '2025-01-01T13:00:00Z', end: '2025-01-01T16:00:00Z',
+    source: 'fixture', region: 'NATIONAL', regionId: null, asOf: '2030-01-01T12:00:00Z', hours,
+    status: 'AVAILABLE', start: '2030-01-01T13:00:00Z', end: '2030-01-01T16:00:00Z',
     averageCleanEnergyPercentage: 72.5,
   });
 
@@ -53,8 +53,12 @@ describe('DashboardComponent', () => {
 
   let fixture: ComponentFixture<DashboardComponent>;
   let component: DashboardComponent;
+  let fixtureDestroyed = false;
 
   beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-01-01T12:00:00Z'));
+    fixtureDestroyed = false;
     vi.resetAllMocks();
     apiMock.getRegions.mockReturnValue(of(regions));
     apiMock.getDaily.mockReturnValue(of(partialDaily()));
@@ -68,6 +72,11 @@ describe('DashboardComponent', () => {
     fixture = TestBed.createComponent(DashboardComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
+  });
+
+  afterEach(() => {
+    if (!fixtureDestroyed) fixture.destroy();
+    vi.useRealTimers();
   });
 
   it('loads national data by default and shows the three actual London dates', () => {
@@ -134,6 +143,8 @@ describe('DashboardComponent', () => {
     const duration = fixture.nativeElement.querySelector('#duration-range') as HTMLInputElement;
     duration.value = '5';
     duration.dispatchEvent(new Event('input'));
+    expect(component.plannerState.kind).toBe('connecting');
+    vi.advanceTimersByTime(200);
     fixture.detectChanges();
 
     expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(5, null);
@@ -158,5 +169,97 @@ describe('DashboardComponent', () => {
 
     expect(apiMock.getDaily).toHaveBeenLastCalledWith(13);
     expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(3, 13);
+  });
+
+  it('debounces rapid slider movement to one request for the final duration', () => {
+    const callsBefore = apiMock.getOptimalWindow.mock.calls.length;
+    const duration = fixture.nativeElement.querySelector('#duration-range') as HTMLInputElement;
+    for (const value of ['4', '5', '6']) {
+      duration.value = value;
+      duration.dispatchEvent(new Event('input'));
+    }
+
+    expect(component.plannerState.kind).toBe('connecting');
+    vi.advanceTimersByTime(200);
+
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(callsBefore + 1);
+    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(6, null);
+  });
+
+  it('cancels delayed planner responses so an older duration cannot replace the latest result', () => {
+    const staleResponse = new Subject<OptimalWindowResponse>();
+    const latestResponse = new Subject<OptimalWindowResponse>();
+    apiMock.getOptimalWindow
+      .mockReturnValueOnce(staleResponse)
+      .mockReturnValueOnce(latestResponse);
+
+    component.onHoursChange(4);
+    vi.advanceTimersByTime(200);
+    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(4, null);
+
+    component.onHoursChange(5);
+    vi.advanceTimersByTime(200);
+    staleResponse.next(availablePlanner(4));
+    expect(component.plannerState.kind).toBe('connecting');
+
+    latestResponse.next(availablePlanner(5));
+    expect(component.plannerState.kind).toBe('ready');
+    expect(component.plannerState.kind === 'ready' && component.plannerState.data.hours).toBe(5);
+  });
+
+  it('cancels a pending slider request when region changes and uses both latest values', () => {
+    const callsBefore = apiMock.getOptimalWindow.mock.calls.length;
+    component.onHoursChange(5);
+    component.selectRegion(13);
+
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(callsBefore + 1);
+    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(5, 13);
+    vi.advanceTimersByTime(200);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(callsBefore + 1);
+  });
+
+  it('retries the unchanged selected region and duration immediately', () => {
+    component.selectRegion(13);
+    component.onHoursChange(5);
+    const callsBeforeRetry = apiMock.getOptimalWindow.mock.calls.length;
+
+    component.retryPlanner();
+
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(callsBeforeRetry + 1);
+    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(5, 13);
+    vi.advanceTimersByTime(200);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(callsBeforeRetry + 1);
+  });
+
+  it('hides a recommendation at its start, updates on clock ticks, and never polls', () => {
+    expect(fixture.nativeElement.textContent).toContain('Average clean generation');
+    const dailyCalls = apiMock.getDaily.mock.calls.length;
+    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
+
+    vi.advanceTimersByTime(60 * 60 * 1000);
+    fixture.detectChanges();
+
+    expect(component.now).toBe(Date.parse('2030-01-01T13:00:00.000Z'));
+    expect(fixture.nativeElement.textContent).toContain('This recommendation has expired');
+    expect(fixture.nativeElement.textContent).not.toContain('Average clean generation');
+    expect(fixture.nativeElement.querySelector('button')?.textContent).toContain('Refresh planner');
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
+  });
+
+  it('refreshes its local clock when a background tab becomes visible and cleans up timers', () => {
+    const clockBefore = component.now;
+    vi.setSystemTime(new Date('2030-01-01T13:00:00Z'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    fixture.detectChanges();
+    expect(component.now).toBe(Date.now());
+    expect(component.now).toBeGreaterThan(clockBefore);
+
+    const clockAtDestroy = component.now;
+    fixture.destroy();
+    fixtureDestroyed = true;
+    vi.setSystemTime(new Date('2030-01-01T14:00:00Z'));
+    vi.advanceTimersByTime(60_000);
+    expect(component.now).toBe(clockAtDestroy);
   });
 });

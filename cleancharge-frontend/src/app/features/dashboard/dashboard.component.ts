@@ -1,6 +1,9 @@
 import { ChangeDetectorRef, Component, DestroyRef, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { BehaviorSubject, Subject, catchError, combineLatest, map, of, startWith, switchMap, timeout } from 'rxjs';
+import {
+  BehaviorSubject, Subject, catchError, combineLatest, distinctUntilChanged, filter, fromEvent, interval, map, of,
+  startWith, switchMap, timeout, timer,
+} from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -10,11 +13,25 @@ import {
   ResourceState,
 } from '../../core/models/energy.model';
 import { EnergyApiService } from '../../core/services/energy-api.service';
+import { addCalendarDays, formatLondonInstant as formatLondonTimestamp, londonDateKey } from '../../shared/london-time';
 import { ChargingPlannerComponent } from './charging-planner.component';
 import { EnergyDayCardComponent } from './energy-day-card.component';
 import { EnergyMixVisualizationComponent } from './energy-mix-visualization.component';
 
 const API_TIMEOUT_MS = 95_000;
+const PLANNER_DEBOUNCE_MS = 180;
+const CLOCK_REFRESH_MS = 30_000;
+
+interface PlannerSelection {
+  regionId: number | null;
+  hours: number;
+}
+
+interface PlannerRequest {
+  selection: PlannerSelection;
+  immediate: boolean;
+  force: boolean;
+}
 
 @Component({
   selector: 'app-dashboard',
@@ -27,11 +44,12 @@ export class DashboardComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly changeDetectorRef = inject(ChangeDetectorRef);
   private readonly regionSelection = new BehaviorSubject<number | null>(null);
-  private readonly hoursSelection = new BehaviorSubject(3);
   private readonly retryDailyRequest = new Subject<void>();
-  private readonly retryPlannerRequest = new Subject<void>();
+  private readonly plannerRequests = new Subject<PlannerRequest>();
   private readonly energyApi = inject(EnergyApiService);
+  private plannerSelection: PlannerSelection = { regionId: null, hours: 3 };
 
+  now = Date.now();
   regionsLoading = true;
   regions: EnergyRegion[] = [];
   regionError: string | null = null;
@@ -44,6 +62,14 @@ export class DashboardComponent implements OnInit {
     this.loadRegions();
     this.loadDailyMix();
     this.loadPlanner();
+    interval(CLOCK_REFRESH_MS)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.refreshLocalClock());
+    if (typeof document !== 'undefined') {
+      fromEvent(document, 'visibilitychange')
+        .pipe(filter(() => document.visibilityState === 'visible'), takeUntilDestroyed(this.destroyRef))
+        .subscribe(() => this.refreshLocalClock());
+    }
   }
 
   get selectedRegionName(): string {
@@ -59,8 +85,11 @@ export class DashboardComponent implements OnInit {
   get displayDates(): string[] {
     const data = this.dailyData;
     if (data === null) return [];
-    const first = this.londonDateKey(data.asOf);
-    return [first, this.addCalendarDays(first, 1), this.addCalendarDays(first, 2)];
+    const first = londonDateKey(data.asOf);
+    if (first === null) return [];
+    const second = addCalendarDays(first, 1);
+    const third = addCalendarDays(first, 2);
+    return second === null || third === null ? [] : [first, second, third];
   }
 
   dayForDate(date: string) {
@@ -68,10 +97,13 @@ export class DashboardComponent implements OnInit {
   }
 
   selectRegion(regionId: number | null): void {
+    if (regionId === this.selectedRegionId) return;
     this.selectedRegionId = regionId;
     this.dailyState = { kind: 'connecting' };
     this.plannerState = { kind: 'connecting' };
     this.regionSelection.next(regionId);
+    this.plannerSelection = { ...this.plannerSelection, regionId };
+    this.plannerRequests.next({ selection: this.plannerSelection, immediate: true, force: false });
   }
 
   onRegionChange(event: Event): void {
@@ -85,9 +117,11 @@ export class DashboardComponent implements OnInit {
   }
 
   onHoursChange(hours: number): void {
+    if (!Number.isInteger(hours) || hours < 1 || hours > 6 || hours === this.selectedHours) return;
     this.selectedHours = hours;
     this.plannerState = { kind: 'connecting' };
-    this.hoursSelection.next(hours);
+    this.plannerSelection = { ...this.plannerSelection, hours };
+    this.plannerRequests.next({ selection: this.plannerSelection, immediate: false, force: false });
   }
 
   retryDaily(): void {
@@ -97,7 +131,7 @@ export class DashboardComponent implements OnInit {
 
   retryPlanner(): void {
     this.plannerState = { kind: 'connecting' };
-    this.retryPlannerRequest.next();
+    this.plannerRequests.next({ selection: this.plannerSelection, immediate: true, force: true });
   }
 
   retryRegions(): void {
@@ -107,18 +141,7 @@ export class DashboardComponent implements OnInit {
   }
 
   formatLondonInstant(value: string): string {
-    const instant = new Date(value);
-    if (Number.isNaN(instant.getTime())) return 'Unknown time';
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Europe/London',
-      weekday: 'short',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(instant);
+    return formatLondonTimestamp(value);
   }
 
   private loadRegions(): void {
@@ -166,28 +189,41 @@ export class DashboardComponent implements OnInit {
   }
 
   private loadPlanner(): void {
-    combineLatest([
-      this.regionSelection,
-      this.hoursSelection,
-      this.retryPlannerRequest.pipe(startWith(undefined)),
-    ])
+    const sameSelection = (left: PlannerSelection, right: PlannerSelection) =>
+      left.regionId === right.regionId && left.hours === right.hours;
+    this.plannerRequests
       .pipe(
-        switchMap(([regionId, hours]) =>
-          this.energyApi.getOptimalWindow(hours, regionId).pipe(
-            timeout({ first: API_TIMEOUT_MS }),
-            map((data) => ({ kind: 'ready', data }) as ResourceState<OptimalWindowResponse>),
-            catchError(() =>
-              of({ kind: 'error', message: 'The planner is temporarily unavailable.' } as ResourceState<OptimalWindowResponse>),
+        startWith({ selection: this.plannerSelection, immediate: true, force: false } as PlannerRequest),
+        distinctUntilChanged((previous, current) => !current.force
+          && sameSelection(previous.selection, current.selection)),
+        switchMap((request) => {
+          const selection$ = request.immediate
+            ? of(request.selection)
+            : timer(PLANNER_DEBOUNCE_MS).pipe(map(() => request.selection));
+          return selection$.pipe(
+            switchMap(({ regionId, hours }) =>
+              this.energyApi.getOptimalWindow(hours, regionId).pipe(
+                timeout({ first: API_TIMEOUT_MS }),
+                map((data) => ({ kind: 'ready', data }) as ResourceState<OptimalWindowResponse>),
+                catchError(() =>
+                  of({ kind: 'error', message: 'The planner is temporarily unavailable.' } as ResourceState<OptimalWindowResponse>),
+                ),
+              ),
             ),
             startWith({ kind: 'connecting' } as ResourceState<OptimalWindowResponse>),
-          ),
-        ),
+          );
+        }),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((state) => {
         this.plannerState = state;
         this.changeDetectorRef.markForCheck();
       });
+  }
+
+  private refreshLocalClock(): void {
+    this.now = Date.now();
+    this.changeDetectorRef.markForCheck();
   }
 
   private toDailyState(data: DailyEnergyResponse): ResourceState<DailyEnergyResponse> {
@@ -199,17 +235,4 @@ export class DashboardComponent implements OnInit {
     return hasPartialCoverage ? { kind: 'partial', data } : { kind: 'ready', data };
   }
 
-  private londonDateKey(instant: string): string {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit',
-    }).formatToParts(new Date(instant));
-    const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
-    return `${get('year')}-${get('month')}-${get('day')}`;
-  }
-
-  private addCalendarDays(date: string, days: number): string {
-    const [year, month, day] = date.split('-').map(Number);
-    const next = new Date(Date.UTC(year, month - 1, day + days));
-    return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-${String(next.getUTCDate()).padStart(2, '0')}`;
-  }
 }
