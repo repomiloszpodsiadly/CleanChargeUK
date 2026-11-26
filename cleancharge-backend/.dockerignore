@@ -1,0 +1,14 @@
+.git
+.gitignore
+.idea
+*.iml
+.gradle
+**/.gradle
+build/
+**/build/
+target/
+**/target/
+.env
+.env.*
+*.log
+*.tmp

@@ -1,0 +1,12 @@
+app:
+  public-origin: ${APP_PUBLIC_ORIGIN:}
+
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:}
+    username: ${SPRING_DATASOURCE_USERNAME:}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+
+cleancharge:
+  carbon-api:
+    base-url: ${CARBON_API_BASE_URL:https://api.carbonintensity.org.uk}

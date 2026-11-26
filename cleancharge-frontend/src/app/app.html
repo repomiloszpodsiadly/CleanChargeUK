@@ -1,5 +1,18 @@
 <div class="app-shell">
+  <header class="app-shell__header">
+    <div class="app-shell__brand" aria-label="CleanCharge UK">
+      <span class="app-shell__mark" aria-hidden="true">C</span>
+      <span>CleanCharge <span class="app-shell__brand-region">UK</span></span>
+    </div>
+    <div class="app-shell__context">
+      <span class="app-shell__pulse" aria-hidden="true"></span>
+      GB grid intelligence
+    </div>
+  </header>
   <main class="app-shell__main">
     <router-outlet></router-outlet>
   </main>
+  <footer class="app-shell__attribution">
+    Energy data: <a href="https://carbon-intensity.github.io/api-definitions/" target="_blank" rel="noopener noreferrer">Carbon Intensity API by NESO</a>, licensed under CC BY 4.0.
+  </footer>
 </div>

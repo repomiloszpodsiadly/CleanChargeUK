@@ -1,0 +1,16 @@
+.git
+.gitignore
+.idea
+*.iml
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.angular/
+**/.angular/
+.vite/
+coverage/
+.env
+.env.*
+*.log
+*.tmp

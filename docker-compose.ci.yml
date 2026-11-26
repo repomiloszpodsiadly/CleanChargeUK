@@ -1,0 +1,15 @@
+services:
+  carbon-stub:
+    image: node:26.13.1-alpine3.24
+    command: ["node", "/carbon-stub.mjs"]
+    volumes:
+      - ./scripts/ci/carbon-stub.mjs:/carbon-stub.mjs:ro
+    networks:
+      - cleancharge
+
+  backend:
+    environment:
+      CARBON_API_BASE_URL: http://carbon-stub:1080
+    depends_on:
+      carbon-stub:
+        condition: service_started

@@ -1,11 +1,11 @@
-FROM node:20-alpine AS build
+FROM node:26.13.1-alpine3.24 AS build
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN npm install --global npm@12.2.3 && npm ci
 COPY . .
 RUN npm run build
 
-FROM nginx:1.27-alpine
+FROM nginx:1.31.10-alpine3.24-slim
 RUN apk add --no-cache curl
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY --from=build /app/dist/cleancharge-frontend/browser /usr/share/nginx/html

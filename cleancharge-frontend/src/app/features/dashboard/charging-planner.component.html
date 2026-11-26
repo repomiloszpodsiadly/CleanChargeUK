@@ -1,0 +1,108 @@
+<section class="planner-card" aria-labelledby="planner-title">
+  <header class="planner-card__header">
+    <div>
+      <p class="section-eyebrow">Charging planner</p>
+      <h2 id="planner-title">Find a cleaner charging window</h2>
+      <p class="planner-card__description">Best continuous window in the next 48 hours for {{ regionName }}.</p>
+    </div>
+    <div class="planner-card__horizon" aria-label="Forecast horizon: 48 hours">48h</div>
+  </header>
+
+  <div class="duration-control">
+    <label for="duration-range">Charging duration</label>
+    <div class="duration-control__row">
+      <input
+        id="duration-range"
+        type="range"
+        min="1"
+        max="6"
+        step="1"
+        [value]="hours"
+        [attr.aria-valuetext]="hours + ' hours'"
+        (input)="onHoursInput($event)" />
+      <output for="duration-range" aria-live="polite">{{ hours }} <span>hours</span></output>
+    </div>
+    <div class="duration-control__ticks" aria-hidden="true">
+      @for (duration of [1, 2, 3, 4, 5, 6]; track duration) {
+        <span>{{ duration }}</span>
+      }
+    </div>
+  </div>
+
+  <div class="planner-result" aria-live="polite" aria-atomic="true">
+    @if (state.kind === 'connecting' || state.kind === 'loading') {
+      <p class="planner-result__message">Checking {{ hours }}-hour windows…</p>
+    }
+
+    @if (state.kind === 'ready') {
+      <div class="planner-result__coverage" aria-label="Planner forecast coverage">
+        <span>Forecast coverage</span>
+        <strong>{{ state.data.validSlots }} / {{ state.data.expectedSlots }} slots ·
+          {{ state.data.coveragePercentage | number: '1.0-1' }}%</strong>
+        @if (state.data.coverageStatus === 'PARTIAL' && state.data.status === 'AVAILABLE') {
+          <p role="status">Best window among the available forecast data.</p>
+        }
+        @if (state.data.coverageStatus === 'PARTIAL' && state.data.status === 'NO_WINDOW') {
+          <p role="status">Missing forecast intervals may contain a supported window.</p>
+        }
+        @if (state.data.coverageStatus === 'UNAVAILABLE') {
+          <p role="status">No valid forecast intervals are available to evaluate a window.</p>
+        }
+      </div>
+    }
+
+    @if (state.kind === 'ready' && state.data.status === 'AVAILABLE' && !recommendationExpired) {
+      <div class="planner-result__score">
+        <span>Average clean generation</span>
+        <strong>{{ state.data.averageCleanEnergyPercentage | number: '1.0-1' }}<small>%</small></strong>
+      </div>
+      <dl class="planner-result__times">
+        <div><dt>Starts</dt><dd>{{ formatLondonInstant(state.data.start) }} London time</dd></div>
+        <div><dt>Ends</dt><dd>{{ formatLondonInstant(state.data.end) }} London time</dd></div>
+      </dl>
+      <p class="planner-result__source">{{ state.data.source }} · Snapshot {{ formatLondonInstant(state.data.asOf) }} London time</p>
+      <div class="planner-result__actions">
+        <button type="button" class="retry-button" (click)="retry.emit()">Refresh planner</button>
+      </div>
+    }
+
+    @if (state.kind === 'ready' && state.data.status === 'AVAILABLE' && recommendationExpired) {
+      <div class="planner-result__error" role="status">
+        <p>This recommendation has expired. Refresh the planner to find a current window.</p>
+        <p class="planner-result__source">Snapshot {{ formatLondonInstant(state.data.asOf) }} London time</p>
+        <button type="button" class="retry-button" (click)="retry.emit()">Refresh planner</button>
+      </div>
+    }
+
+    @if (state.kind === 'ready' && state.data.status === 'NO_WINDOW' && noWindowExpired) {
+      <div class="planner-result__error" role="status">
+        <p>This no-window result is based on an expired snapshot. Refresh the planner to check the latest forecast.</p>
+        <p class="planner-result__source">Snapshot {{ formatLondonInstant(state.data.asOf) }} London time</p>
+        <button type="button" class="retry-button" (click)="retry.emit()">Refresh planner</button>
+      </div>
+    }
+
+    @if (state.kind === 'ready' && state.data.status === 'NO_WINDOW' && !noWindowExpired) {
+      <div class="planner-result__no-window">
+        <p class="planner-result__message planner-result__message--empty">
+          @if (state.data.coverageStatus === 'COMPLETE') {
+            No complete {{ state.data.hours }}-hour window was found in the full forecast horizon.
+          } @else if (state.data.coverageStatus === 'PARTIAL') {
+            No supported {{ state.data.hours }}-hour window was found in the available forecast data.
+          } @else {
+            No window can be evaluated because the forecast data is unavailable.
+          }
+        </p>
+        <p class="planner-result__source">Snapshot {{ formatLondonInstant(state.data.asOf) }} London time</p>
+        <button type="button" class="retry-button" (click)="retry.emit()">Refresh planner</button>
+      </div>
+    }
+
+    @if (state.kind === 'error') {
+      <div class="planner-result__error" role="alert">
+        <p>{{ state.message }}</p>
+        <button type="button" class="retry-button" (click)="retry.emit()">Retry planner</button>
+      </div>
+    }
+  </div>
+</section>

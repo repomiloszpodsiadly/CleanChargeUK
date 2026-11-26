@@ -1,0 +1,7 @@
+# Carbon Intensity API contract fixtures
+
+- `national-generation-doc-example.json` transcribes the national `GET /generation/{from}/{to}` example at <https://carbon-intensity.github.io/api-definitions/>. The documentation gives this interval as `2018-01-20T12:00Z` to `2018-01-20T12:30Z`; it was accessed on 2026-11-25.
+- `regional-id-doc-example-array.json` transcribes the regional range example at the same official documentation URL (accessed 2026-11-25). The published snippet omits a comma between `intensity` and `generationmix`; the fixture includes the comma to make the published fields valid JSON.
+- `regional-id-6-live-response.json` records the response body returned on 2026-11-25 by <https://api.carbonintensity.org.uk/regional/intensity/2026-11-25T10:00Z/2026-11-25T11:30Z/regionid/6>. The provider response included the preceding `09:30Z` interval; the adapter is expected to filter it against the requested range. No credentials or user data are present.
+
+The official regional range example shows `data` as an array of region objects. The one-time request to the exact `regionid/6` range endpoint returned `data` as one region object. The DTO explicitly accepts these two documented and observed shapes as a list or a single value coerced to a one-element list, then validates region identity and duplicate IDs. The live response's descriptive `shortname` (`North Wales & Merseyside`) intentionally differs from the app's display label (`North Wales`).

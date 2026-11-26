@@ -1,28 +1,36 @@
 .env
 .env.*
 
-.git
+.git/
 .gitignore
 .idea
 *.iml
 
-target
-**/target
-build
-**/build
-.gradle
-**/.gradle
+promptsandplans/
+promptansplans/
+k8s/
+cleancharge-frontend/
+docs/
+README.md
+cleancharge-backend/ARCHITECTURE.md
 
-node_modules
-**/node_modules
-dist
-**/dist
-.angular
-**/.angular
-.vite
-**/.vite
-coverage
-**/coverage
+target/
+**/target/
+build/
+**/build/
+.gradle/
+**/.gradle/
+
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.angular/
+**/.angular/
+.vite/
+**/.vite/
+coverage/
+**/coverage/
 
 *.log
 *.tmp

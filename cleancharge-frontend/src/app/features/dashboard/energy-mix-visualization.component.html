@@ -1,0 +1,26 @@
+@if (shares.length > 0) {
+  <div class="mix-visualization">
+    <div class="mix-bar" role="img" [attr.aria-label]="accessibleSummary">
+      @for (share of shares; track share.fuel) {
+        <span
+          class="mix-bar__segment"
+          [style.width.%]="share.percentage"
+          [style.backgroundColor]="colorFor(share.fuel)"
+          [attr.title]="labelFor(share.fuel) + ': ' + (share.percentage | number: '1.0-1') + '%'"
+          aria-hidden="true">
+        </span>
+      }
+    </div>
+    <ul class="mix-legend" aria-label="Fuel shares">
+      @for (share of shares; track share.fuel) {
+        <li class="mix-legend__item">
+          <span class="mix-legend__swatch" [style.backgroundColor]="colorFor(share.fuel)" aria-hidden="true"></span>
+          <span class="mix-legend__fuel">{{ labelFor(share.fuel) }}</span>
+          <span class="mix-legend__percentage">{{ share.percentage | number: '1.0-1' }}%</span>
+        </li>
+      }
+    </ul>
+  </div>
+} @else {
+  <p class="mix-empty">No valid generation mix for this period.</p>
+}

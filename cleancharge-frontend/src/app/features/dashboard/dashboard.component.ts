@@ -1,18 +1,307 @@
-import { Component } from '@angular/core';
+import { ChangeDetectorRef, Component, DestroyRef, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { RegionDashboardComponent } from './region-dashboard/region-dashboard.component';
-import { GRID_REGIONS } from '../../core/models/region-config';
+import {
+  BehaviorSubject, Subject, catchError, combineLatest, distinctUntilChanged, filter, fromEvent, map, of,
+  startWith, switchMap, timeout, timer,
+} from 'rxjs';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+
+import {
+  DailyEnergyResponse,
+  EnergyRegion,
+  OptimalWindowResponse,
+  ResourceState,
+} from '../../core/models/energy.model';
+import { EnergyApiService } from '../../core/services/energy-api.service';
+import {
+  addCalendarDays,
+  formatLondonInstant as formatLondonTimestamp,
+  halfHourSnapshotEnd,
+  londonDateKey,
+  nextLondonMidnight,
+  parseLondonInstant,
+} from '../../shared/london-time';
+import { ChargingPlannerComponent } from './charging-planner.component';
+import { EnergyDayCardComponent } from './energy-day-card.component';
+import { EnergyMixVisualizationComponent } from './energy-mix-visualization.component';
+
+const API_TIMEOUT_MS = 95_000;
+const PLANNER_DEBOUNCE_MS = 180;
+
+interface PlannerSelection {
+  regionId: number | null;
+  hours: number;
+}
+
+interface PlannerRequest {
+  selection: PlannerSelection;
+  immediate: boolean;
+  force: boolean;
+}
 
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [
-    CommonModule,
-    RegionDashboardComponent,
-  ],
+  imports: [CommonModule, ChargingPlannerComponent, EnergyDayCardComponent, EnergyMixVisualizationComponent],
   templateUrl: './dashboard.component.html',
   styleUrls: ['./dashboard.component.css'],
 })
-export class DashboardComponent {
-  readonly regions = GRID_REGIONS;
+export class DashboardComponent implements OnInit {
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly changeDetectorRef = inject(ChangeDetectorRef);
+  private readonly regionSelection = new BehaviorSubject<number | null>(null);
+  private readonly retryDailyRequest = new Subject<void>();
+  private readonly plannerRequests = new Subject<PlannerRequest>();
+  private readonly energyApi = inject(EnergyApiService);
+  private plannerSelection: PlannerSelection = { regionId: null, hours: 3 };
+  private clockTimer: ReturnType<typeof setTimeout> | null = null;
+
+  now = Date.now();
+  regionsLoading = true;
+  regions: EnergyRegion[] = [];
+  regionError: string | null = null;
+  selectedRegionId: number | null = null;
+  selectedHours = 3;
+  dailyState: ResourceState<DailyEnergyResponse> = { kind: 'connecting' };
+  plannerState: ResourceState<OptimalWindowResponse> = { kind: 'connecting' };
+
+  ngOnInit(): void {
+    this.loadRegions();
+    this.loadDailyMix();
+    this.loadPlanner();
+    this.destroyRef.onDestroy(() => this.clearClockTimer());
+    if (typeof document !== 'undefined') {
+      fromEvent(document, 'visibilitychange')
+        .pipe(filter(() => document.visibilityState === 'visible'), takeUntilDestroyed(this.destroyRef))
+        .subscribe(() => this.refreshLocalClock());
+    }
+    this.refreshLocalClock();
+  }
+
+  get selectedRegionName(): string {
+    return this.selectedRegionId === null
+      ? 'Great Britain · National'
+      : this.regions.find((region) => region.id === this.selectedRegionId)?.name ?? 'Selected region';
+  }
+
+  get dailyData(): DailyEnergyResponse | null {
+    return 'data' in this.dailyState ? this.dailyState.data : null;
+  }
+
+  get displayDates(): string[] {
+    const data = this.dailyData;
+    if (data === null) return [];
+    const first = londonDateKey(data.asOf);
+    if (first === null) return [];
+    const second = addCalendarDays(first, 1);
+    const third = addCalendarDays(first, 2);
+    return second === null || third === null ? [] : [first, second, third];
+  }
+
+  get currentSnapshotExpired(): boolean {
+    const data = this.dailyData;
+    if (data === null || data.currentStatus !== 'COMPLETE') return false;
+    const slotEnd = halfHourSnapshotEnd(data.asOf);
+    return slotEnd === null || this.now >= slotEnd;
+  }
+
+  get dailySnapshotIsForToday(): boolean {
+    const data = this.dailyData;
+    if (data === null) return true;
+    const snapshotDate = londonDateKey(data.asOf);
+    const today = londonDateKey(new Date(this.now).toISOString());
+    return snapshotDate !== null && snapshotDate === today;
+  }
+
+  get dailySnapshotHeading(): string {
+    if (this.dailyData === null || this.dailySnapshotIsForToday) return 'Today and the next two days';
+    const snapshotDate = londonDateKey(this.dailyData.asOf);
+    return snapshotDate === null ? 'Snapshot dates with unknown timestamp' : `Snapshot dates from ${snapshotDate}`;
+  }
+
+  get dailySnapshotIsStale(): boolean {
+    return this.dailyData !== null && !this.dailySnapshotIsForToday;
+  }
+
+  dayForDate(date: string) {
+    return this.dailyData?.days.find((day) => day.date === date) ?? null;
+  }
+
+  selectRegion(regionId: number | null): void {
+    if (regionId === this.selectedRegionId) return;
+    this.selectedRegionId = regionId;
+    this.dailyState = { kind: 'connecting' };
+    this.plannerState = { kind: 'connecting' };
+    this.regionSelection.next(regionId);
+    this.plannerSelection = { ...this.plannerSelection, regionId };
+    this.plannerRequests.next({ selection: this.plannerSelection, immediate: true, force: false });
+    this.refreshLocalClock();
+  }
+
+  onRegionChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value;
+    if (value === 'national') {
+      this.selectRegion(null);
+      return;
+    }
+    const id = Number(value);
+    if (Number.isInteger(id) && this.regions.some((region) => region.id === id)) this.selectRegion(id);
+  }
+
+  onHoursChange(hours: number): void {
+    if (!Number.isInteger(hours) || hours < 1 || hours > 6 || hours === this.selectedHours) return;
+    this.selectedHours = hours;
+    this.plannerState = { kind: 'connecting' };
+    this.plannerSelection = { ...this.plannerSelection, hours };
+    this.plannerRequests.next({ selection: this.plannerSelection, immediate: false, force: false });
+    this.refreshLocalClock();
+  }
+
+  retryDaily(): void {
+    this.dailyState = { kind: 'connecting' };
+    this.retryDailyRequest.next();
+    this.refreshLocalClock();
+  }
+
+  retryPlanner(): void {
+    this.plannerState = { kind: 'connecting' };
+    this.plannerRequests.next({ selection: this.plannerSelection, immediate: true, force: true });
+    this.refreshLocalClock();
+  }
+
+  retryRegions(): void {
+    this.regionError = null;
+    this.regionsLoading = true;
+    this.fetchRegions();
+  }
+
+  formatLondonInstant(value: string): string {
+    return formatLondonTimestamp(value);
+  }
+
+  private loadRegions(): void {
+    this.fetchRegions();
+  }
+
+  private fetchRegions(): void {
+    this.regionsLoading = true;
+    this.energyApi
+      .getRegions()
+      .pipe(
+        timeout({ first: API_TIMEOUT_MS }),
+        catchError(() => {
+          this.regionError = 'The region list is temporarily unavailable.';
+          return of([] as EnergyRegion[]);
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((regions) => {
+        this.regions = regions;
+        this.regionsLoading = false;
+        this.changeDetectorRef.markForCheck();
+      });
+  }
+
+  private loadDailyMix(): void {
+    combineLatest([this.regionSelection, this.retryDailyRequest.pipe(startWith(undefined))])
+      .pipe(
+        switchMap(([regionId]) =>
+          this.energyApi.getDaily(regionId).pipe(
+            timeout({ first: API_TIMEOUT_MS }),
+            map((data) => this.toDailyState(data)),
+            catchError(() =>
+              of({ kind: 'error', message: 'Energy data is temporarily unavailable.' } as ResourceState<DailyEnergyResponse>),
+            ),
+            startWith({ kind: 'connecting' } as ResourceState<DailyEnergyResponse>),
+          ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((state) => {
+        this.dailyState = state;
+        this.refreshLocalClock();
+      });
+  }
+
+  private loadPlanner(): void {
+    const sameSelection = (left: PlannerSelection, right: PlannerSelection) =>
+      left.regionId === right.regionId && left.hours === right.hours;
+    this.plannerRequests
+      .pipe(
+        startWith({ selection: this.plannerSelection, immediate: true, force: false } as PlannerRequest),
+        distinctUntilChanged((previous, current) => !current.force
+          && sameSelection(previous.selection, current.selection)),
+        switchMap((request) => {
+          const selection$ = request.immediate
+            ? of(request.selection)
+            : timer(PLANNER_DEBOUNCE_MS).pipe(map(() => request.selection));
+          return selection$.pipe(
+            switchMap(({ regionId, hours }) =>
+              this.energyApi.getOptimalWindow(hours, regionId).pipe(
+                timeout({ first: API_TIMEOUT_MS }),
+                map((data) => ({ kind: 'ready', data }) as ResourceState<OptimalWindowResponse>),
+                catchError(() =>
+                  of({ kind: 'error', message: 'The planner is temporarily unavailable.' } as ResourceState<OptimalWindowResponse>),
+                ),
+              ),
+            ),
+            startWith({ kind: 'connecting' } as ResourceState<OptimalWindowResponse>),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((state) => {
+        this.plannerState = state;
+        this.refreshLocalClock();
+      });
+  }
+
+  private refreshLocalClock(): void {
+    this.now = Date.now();
+    this.changeDetectorRef.markForCheck();
+    this.scheduleNextClockRefresh();
+  }
+
+  private scheduleNextClockRefresh(): void {
+    this.clearClockTimer();
+    const boundaries: number[] = [];
+    const midnight = this.dailyData === null ? null : nextLondonMidnight(this.now);
+    if (midnight !== null) boundaries.push(midnight);
+
+    const daily = this.dailyData;
+    if (daily?.currentStatus === 'COMPLETE') {
+      const slotEnd = halfHourSnapshotEnd(daily.asOf);
+      if (slotEnd !== null && slotEnd > this.now) boundaries.push(slotEnd);
+    }
+
+    if (this.plannerState.kind === 'ready') {
+      const data = this.plannerState.data;
+      if (data.status === 'AVAILABLE') {
+        const start = parseLondonInstant(data.start);
+        if (start !== null && start > this.now) boundaries.push(start);
+      } else {
+        const snapshotEnd = halfHourSnapshotEnd(data.asOf);
+        if (snapshotEnd !== null && snapshotEnd > this.now) boundaries.push(snapshotEnd);
+      }
+    }
+
+    if (boundaries.length === 0) return;
+    const nextBoundary = Math.min(...boundaries);
+    this.clockTimer = setTimeout(() => this.refreshLocalClock(), Math.max(1, nextBoundary - this.now));
+  }
+
+  private clearClockTimer(): void {
+    if (this.clockTimer !== null) clearTimeout(this.clockTimer);
+    this.clockTimer = null;
+  }
+
+  private toDailyState(data: DailyEnergyResponse): ResourceState<DailyEnergyResponse> {
+    if (data.days.length === 0 || data.days.every((day) => day.status === 'UNAVAILABLE')) {
+      return { kind: 'empty', data };
+    }
+    const hasPartialCoverage = data.currentStatus !== 'COMPLETE'
+      || data.days.some((day) => day.status !== 'COMPLETE');
+    return hasPartialCoverage ? { kind: 'partial', data } : { kind: 'ready', data };
+  }
+
 }
