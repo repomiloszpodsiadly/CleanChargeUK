@@ -63,7 +63,7 @@ public final class DailyEnergyMixCalculator {
         BigDecimal cleanTotal = BigDecimal.ZERO;
         for (GenerationSlot slot : slots) {
             slot.fuelShare().forEach((fuel, share) -> sums.merge(fuel, share, Double::sum));
-            cleanTotal = cleanTotal.add(BigDecimal.valueOf(slot.cleanEnergyPercentage()));
+            cleanTotal = cleanTotal.add(slot.cleanEnergyShare());
         }
         sums.replaceAll((fuel, total) -> total / valid);
         double clean = cleanTotal.divide(BigDecimal.valueOf(valid), MathContext.DECIMAL128).doubleValue();

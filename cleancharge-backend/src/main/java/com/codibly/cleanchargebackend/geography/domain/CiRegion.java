@@ -1,8 +1,8 @@
 package com.codibly.cleanchargebackend.geography.domain;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Arrays;
 
 public enum CiRegion {
     NORTH_SCOTLAND(1, "North Scotland"),
@@ -30,10 +30,9 @@ public enum CiRegion {
 
     public int getId() { return id; }
     public String getShortName() { return shortName; }
-    public boolean isDnoRegion() { return id >= 1 && id <= 14; }
 
     public static List<CiRegion> dnoRegions() {
-        return Arrays.stream(values()).filter(CiRegion::isDnoRegion).toList();
+        return List.of(values());
     }
 
     public static CiRegion fromId(int id) {

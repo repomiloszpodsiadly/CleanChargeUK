@@ -11,10 +11,11 @@ import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.
 import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.RegionalIntensityDto;
 import com.codibly.cleanchargebackend.geography.domain.CiRegion;
 import com.codibly.cleanchargebackend.shared.exception.DependencyUnavailableException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.ResourceAccessException;
-import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 import java.net.URI;
@@ -45,7 +46,7 @@ class CarbonIntensityEnergyDataAdapterTest {
     @BeforeEach
     void setUp() {
         restTemplate = mock(RestTemplate.class);
-        adapter = new CarbonIntensityEnergyDataAdapter(restTemplate, new CarbonApiProperties(
+        adapter = new CarbonIntensityEnergyDataAdapter(restTemplate, new ObjectMapper(), new CarbonApiProperties(
                 URI.create("http://carbon"), Duration.ofSeconds(2), Duration.ofSeconds(5)
         ));
     }
@@ -56,8 +57,8 @@ class CarbonIntensityEnergyDataAdapterTest {
         GenerationIntervalDto second = interval("2025-01-01T10:30:00Z", "2025-01-01T11:00:00Z");
         GenerationIntervalDto before = interval("2025-01-01T09:30:00Z", "2025-01-01T10:00:00Z");
         GenerationIntervalDto after = interval("2025-01-01T11:00:00Z", "2025-01-01T11:30:00Z");
-        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(GenerationApiResponse.class), anyString(), anyString()))
-                .thenReturn(new GenerationApiResponse(List.of(second, before, first, first, after)));
+        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(json(new GenerationApiResponse(List.of(second, before, first, first, after))));
 
         List<GenerationSlot> result = adapter.getNationalGeneration(FROM, TO);
 
@@ -65,24 +66,30 @@ class CarbonIntensityEnergyDataAdapterTest {
         assertThat(result).extracting(GenerationSlot::from)
                 .containsExactly(OffsetDateTime.parse("2025-01-01T10:00:00Z"), OffsetDateTime.parse("2025-01-01T10:30:00Z"));
         assertThat(result.get(0).fuelShare()).containsEntry(FuelType.GAS, 43.6);
-        verify(restTemplate).getForObject(eq(NATIONAL_URL), eq(GenerationApiResponse.class),
+        verify(restTemplate).getForObject(eq(NATIONAL_URL), eq(String.class),
                 eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"));
     }
 
     @Test
     void validEmptyResponseIsDifferentFromMissingResponseData() {
-        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(GenerationApiResponse.class), anyString(), anyString()))
-                .thenReturn(new GenerationApiResponse(List.of()));
+        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(json(new GenerationApiResponse(List.of())));
         assertThat(adapter.getNationalGeneration(FROM, TO)).isEmpty();
 
-        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(GenerationApiResponse.class), anyString(), anyString()))
+        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
                 .thenReturn(null);
         assertThatThrownBy(() -> adapter.getNationalGeneration(FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
                 .hasMessageContaining("incomplete national");
 
-        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(GenerationApiResponse.class), anyString(), anyString()))
-                .thenReturn(new GenerationApiResponse(null));
+        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn("{\"data\":{}}");
+        assertThatThrownBy(() -> adapter.getNationalGeneration(FROM, TO))
+                .isInstanceOf(DependencyUnavailableException.class)
+                .hasMessageContaining("incomplete national");
+
+        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(json(new GenerationApiResponse(null)));
         assertThatThrownBy(() -> adapter.getNationalGeneration(FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
                 .hasMessageContaining("incomplete national");
@@ -90,10 +97,10 @@ class CarbonIntensityEnergyDataAdapterTest {
 
     @Test
     void preservesAValidPartialResponseForCoverageCalculation() {
-        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(GenerationApiResponse.class), anyString(), anyString()))
-                .thenReturn(new GenerationApiResponse(List.of(
+        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(json(new GenerationApiResponse(List.of(
                         interval("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z")
-                )));
+                ))));
 
         List<GenerationSlot> result = adapter.getNationalGeneration(FROM, TO);
 
@@ -103,7 +110,7 @@ class CarbonIntensityEnergyDataAdapterTest {
 
     @Test
     void wrapsTransportFailuresWithoutExposingUpstreamDetails() {
-        when(restTemplate.getForObject(anyString(), eq(GenerationApiResponse.class), any(), any()))
+        when(restTemplate.getForObject(anyString(), eq(String.class), any(), any()))
                 .thenThrow(new ResourceAccessException("upstream token must remain hidden"));
 
         assertThatThrownBy(() -> adapter.getNationalGeneration(FROM, TO))
@@ -114,8 +121,8 @@ class CarbonIntensityEnergyDataAdapterTest {
 
     @Test
     void treatsMalformedJsonAsAProviderFailure() {
-        when(restTemplate.getForObject(anyString(), eq(GenerationApiResponse.class), any(), any()))
-                .thenThrow(new RestClientException("malformed JSON with private response data"));
+        when(restTemplate.getForObject(anyString(), eq(String.class), any(), any()))
+                .thenReturn("{malformed JSON with private response data");
 
         assertThatThrownBy(() -> adapter.getNationalGeneration(FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
@@ -125,47 +132,47 @@ class CarbonIntensityEnergyDataAdapterTest {
 
     @Test
     void canonicalDnoRegionsUseTheirNumericProviderIds() {
-        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class), anyString(), anyString(), any()))
+        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
                 .thenAnswer(invocation -> {
                     int regionId = (int) invocation.getArgument(4);
                     CiRegion region = CiRegion.fromId(regionId);
-                    return regionResponse(regionId, region.getShortName(), List.of(
+                    return json(regionResponse(regionId, region.getShortName(), List.of(
                             intervalDto("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z")
-                    ));
+                    )));
                 });
 
         assertThat(adapter.getCiRegionGeneration(CiRegion.NORTH_WALES.getId(), FROM, TO)).hasSize(1);
         assertThat(adapter.getCiRegionGeneration(CiRegion.LONDON.getId(), FROM, TO)).hasSize(1);
         assertThat(adapter.getCiRegionGeneration(CiRegion.SOUTH_EAST_ENGLAND.getId(), FROM, TO)).hasSize(1);
 
-        verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class),
+        verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(String.class),
                 eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"), eq(6));
-        verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class),
+        verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(String.class),
                 eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"), eq(13));
-        verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class),
+        verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(String.class),
                 eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"), eq(14));
     }
 
     @Test
     void rejectsMismatchedRegionIdAndAcceptsAuthenticDescriptiveMetadata() {
-        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class), anyString(), anyString(), any()))
-                .thenReturn(regionResponse(2, CiRegion.SOUTH_SCOTLAND.getShortName(), List.of()));
+        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
+                .thenReturn(json(regionResponse(2, CiRegion.SOUTH_SCOTLAND.getShortName(), List.of())));
         assertThatThrownBy(() -> adapter.getCiRegionGeneration(1, FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
                 .hasMessageContaining("different region");
 
-        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class), anyString(), anyString(), any()))
-                .thenReturn(regionResponse(6, "North Wales & Merseyside", List.of(
+        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
+                .thenReturn(json(regionResponse(6, "North Wales & Merseyside", List.of(
                         intervalDto("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z")
-                )));
+                ))));
         assertThat(adapter.getCiRegionGeneration(6, FROM, TO)).hasSize(1);
     }
 
     @Test
     void rejectsDuplicateRegionEntriesInsteadOfSelectingByPosition() {
         RegionIdItemDto northWales = new RegionIdItemDto(6, "SP Manweb", "North Wales & Merseyside", List.of());
-        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class), anyString(), anyString(), any()))
-                .thenReturn(new RegionIdApiResponse(List.of(northWales, northWales)));
+        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
+                .thenReturn(json(new RegionIdApiResponse(List.of(northWales, northWales))));
 
         assertThatThrownBy(() -> adapter.getCiRegionGeneration(6, FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
@@ -174,8 +181,8 @@ class CarbonIntensityEnergyDataAdapterTest {
 
     @Test
     void emptyRegionalIntervalListIsAValidEmptyResult() {
-        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(RegionIdApiResponse.class), anyString(), anyString(), any()))
-                .thenReturn(regionResponse(1, CiRegion.NORTH_SCOTLAND.getShortName(), List.of()));
+        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
+                .thenReturn(json(regionResponse(1, CiRegion.NORTH_SCOTLAND.getShortName(), List.of())));
 
         assertThat(adapter.getCiRegionGeneration(1, FROM, TO)).isEmpty();
     }
@@ -185,8 +192,8 @@ class CarbonIntensityEnergyDataAdapterTest {
         GenerationIntervalDto invalid = new GenerationIntervalDto(
                 "2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z", List.of()
         );
-        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(GenerationApiResponse.class), anyString(), anyString()))
-                .thenReturn(new GenerationApiResponse(List.of(invalid)));
+        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(json(new GenerationApiResponse(List.of(invalid))));
 
         assertThatThrownBy(() -> adapter.getNationalGeneration(FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
@@ -198,10 +205,10 @@ class CarbonIntensityEnergyDataAdapterTest {
         GenerationIntervalDto invalid = new GenerationIntervalDto(
                 "2025-01-01T10:30:00Z", "2025-01-01T11:00:00Z", List.of()
         );
-        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(GenerationApiResponse.class), anyString(), anyString()))
-                .thenReturn(new GenerationApiResponse(List.of(
+        when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(json(new GenerationApiResponse(List.of(
                         interval("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z"), invalid
-                )));
+                ))));
 
         List<GenerationSlot> result = adapter.getNationalGeneration(FROM, TO);
 
@@ -233,5 +240,13 @@ class CarbonIntensityEnergyDataAdapterTest {
                 new GenerationMixDto("wind", 6.8),
                 new GenerationMixDto("solar", 18.1)
         );
+    }
+
+    private static String json(Object value) {
+        try {
+            return new ObjectMapper().writeValueAsString(value);
+        } catch (JacksonException exception) {
+            throw new AssertionError(exception);
+        }
     }
 }

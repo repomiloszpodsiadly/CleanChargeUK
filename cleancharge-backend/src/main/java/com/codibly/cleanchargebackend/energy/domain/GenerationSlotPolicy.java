@@ -1,8 +1,9 @@
 package com.codibly.cleanchargebackend.energy.domain;
 
 import java.time.Instant;
+import java.time.Duration;
+import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -11,7 +12,51 @@ import java.util.TreeMap;
 /** One pure validity, duplicate, overlap, and range policy for all generation consumers. */
 public final class GenerationSlotPolicy {
 
+    private static final Duration SLOT_DURATION = Duration.ofMinutes(30);
+    private static final BigDecimal MIX_TOTAL = BigDecimal.valueOf(100);
+    private static final BigDecimal MIX_TOTAL_TOLERANCE = new BigDecimal("1.2");
+
     private GenerationSlotPolicy() {}
+
+    public static void validateFuelShare(Double share) {
+        if (share == null || !Double.isFinite(share) || share < 0.0 || share > 100.0) {
+            throw new IllegalArgumentException("Fuel shares must be finite and between 0 and 100");
+        }
+    }
+
+    public static void validate(GenerationSlot slot) {
+        Objects.requireNonNull(slot, "slot");
+        Instant start = slot.from().toInstant();
+        Instant end = slot.to().toInstant();
+        if (!Duration.between(start, end).equals(SLOT_DURATION)
+                || start.getNano() != 0 || end.getNano() != 0
+                || Math.floorMod(start.getEpochSecond(), SLOT_DURATION.toSeconds()) != 0
+                || !slot.hasCompleteFuelMix()) {
+            throw new IllegalArgumentException("Generation slot must be an aligned complete half-hour mix");
+        }
+
+        BigDecimal total = BigDecimal.ZERO;
+        for (Double share : slot.fuelShare().values()) {
+            validateFuelShare(share);
+            total = total.add(BigDecimal.valueOf(share));
+        }
+        if (total.subtract(MIX_TOTAL).abs().compareTo(MIX_TOTAL_TOLERANCE) > 0) {
+            throw new IllegalArgumentException("Generation mix total is outside the accepted tolerance");
+        }
+        if (slot.cleanEnergyShare().compareTo(MIX_TOTAL) > 0) {
+            throw new IllegalArgumentException("Clean energy share must not exceed 100 percent");
+        }
+    }
+
+    public static boolean isValid(GenerationSlot slot) {
+        if (slot == null) return false;
+        try {
+            validate(slot);
+            return true;
+        } catch (IllegalArgumentException exception) {
+            return false;
+        }
+    }
 
     public static Result normalize(List<GenerationSlot> input) {
         return normalize(input, null, null);
@@ -39,7 +84,7 @@ public final class GenerationSlotPolicy {
                 outsideRange++;
                 continue;
             }
-            if (!slot.isValidHalfHourMix()) {
+            if (!isValid(slot)) {
                 rejected++;
                 continue;
             }
@@ -58,7 +103,6 @@ public final class GenerationSlotPolicy {
             }
         }
 
-        unique.sort(Comparator.comparing(slot -> slot.from().toInstant()));
         boolean[] overlaps = new boolean[unique.size()];
         for (int index = 1; index < unique.size(); index++) {
             if (unique.get(index - 1).to().toInstant().isAfter(unique.get(index).from().toInstant())) {

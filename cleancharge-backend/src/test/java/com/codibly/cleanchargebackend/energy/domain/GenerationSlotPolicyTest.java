@@ -71,8 +71,22 @@ class GenerationSlotPolicyTest {
     void acceptsDocumentedTotalRoundingToleranceWhenEveryPublishedShareIsValid() {
         GenerationSlot tolerated = slotWithShares("2025-01-01T10:00:00Z", 100.0, 0.5);
 
-        assertThat(tolerated.isValidHalfHourMix()).isTrue();
+        assertThat(GenerationSlotPolicy.isValid(tolerated)).isTrue();
         assertThat(GenerationSlotPolicy.normalize(List.of(tolerated)).slots()).containsExactly(tolerated);
+    }
+
+    @Test
+    void rejectsCleanShareOverOneHundredWhenEachFuelShareIsIndividuallyValid() {
+        Map<FuelType, Double> shares = new EnumMap<>(FuelType.class);
+        for (FuelType fuel : FuelType.values()) shares.put(fuel, 0.0);
+        shares.put(FuelType.WIND, 60.0);
+        shares.put(FuelType.SOLAR, 41.0);
+        GenerationSlot excessiveClean = new GenerationSlot(
+                OffsetDateTime.parse("2025-01-01T10:00:00Z"),
+                OffsetDateTime.parse("2025-01-01T10:30:00Z"), shares);
+
+        assertThat(GenerationSlotPolicy.isValid(excessiveClean)).isFalse();
+        assertThat(GenerationSlotPolicy.normalize(List.of(excessiveClean)).slots()).isEmpty();
     }
 
     private static GenerationSlot slot(String from, double clean) {

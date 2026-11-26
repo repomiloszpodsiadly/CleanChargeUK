@@ -33,11 +33,8 @@ public class EnergyMixService {
         if (regionId == null) {
             slots = energyData.getNationalGeneration(from, to);
         } else {
-            CiRegion region = CiRegion.findById(regionId)
+            CiRegion.findById(regionId)
                     .orElseThrow(() -> new InvalidRequestException("regionId must identify a supported DNO region"));
-            if (!region.isDnoRegion()) {
-                throw new InvalidRequestException("regionId must identify a supported DNO region");
-            }
             slots = energyData.getCiRegionGeneration(regionId, from, to);
         }
         return new EnergyDailySnapshot(

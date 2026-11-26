@@ -102,6 +102,7 @@ class GenerationSlotMapperTest {
         assertThat(result.fuelShare())
                 .containsEntry(FuelType.OTHER, 0.3)
                 .containsEntry(FuelType.WIND, 6.8);
+        assertThat(result.cleanEnergyShare()).isEqualByComparingTo("47.8");
     }
 
     @Test
@@ -163,7 +164,17 @@ class GenerationSlotMapperTest {
         GenerationIntervalDto unbalanced = new GenerationIntervalDto(
                 "2025-01-01T10:00:00Z",
                 "2025-01-01T10:30:00Z",
-                List.of(new GenerationMixDto("gas", 50.0))
+                List.of(
+                        new GenerationMixDto("gas", 50.0),
+                        new GenerationMixDto("coal", 0.0),
+                        new GenerationMixDto("biomass", 0.0),
+                        new GenerationMixDto("nuclear", 0.0),
+                        new GenerationMixDto("hydro", 0.0),
+                        new GenerationMixDto("imports", 0.0),
+                        new GenerationMixDto("other", 0.0),
+                        new GenerationMixDto("wind", 0.0),
+                        new GenerationMixDto("solar", 0.0)
+                )
         );
         assertThatThrownBy(() -> GenerationSlotMapper.toDomain(unbalanced))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -185,10 +196,10 @@ class GenerationSlotMapperTest {
 
         assertThatThrownBy(() -> GenerationSlotMapper.toDomain(shortSlot))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("30-minute");
+                .hasMessageContaining("half-hour");
         assertThatThrownBy(() -> GenerationSlotMapper.toDomain(unalignedSlot))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("30-minute");
+                .hasMessageContaining("half-hour");
     }
 
     private static List<GenerationMixDto> validMix() {
