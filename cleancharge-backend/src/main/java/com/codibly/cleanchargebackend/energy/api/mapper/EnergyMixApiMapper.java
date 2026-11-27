@@ -24,8 +24,17 @@ public final class EnergyMixApiMapper {
                 snapshot.current().status(),
                 toFuelShares(snapshot.current().fuelShare()),
                 snapshot.current().cleanEnergyPercentage(),
-                days
+                days,
+                snapshot.freshness(),
+                provenance(snapshot.generationProvenance()),
+                provenance(snapshot.intensityProvenance())
         );
+    }
+
+    private static MetricProvenanceDto provenance(
+            com.codibly.cleanchargebackend.energy.domain.EnergyMetricProvenance provenance
+    ) {
+        return provenance == null ? null : new MetricProvenanceDto(provenance.fetchedAt(), provenance.publishedAt());
     }
 
     private static EnergyMixDayDto toDay(DailyEnergyMixSummary summary) {

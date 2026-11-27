@@ -1,13 +1,11 @@
 package com.codibly.cleanchargebackend.energy.application;
 
-import com.codibly.cleanchargebackend.energy.application.port.out.EnergyDataPort;
 import com.codibly.cleanchargebackend.energy.domain.DailyEnergyMixCalculator;
+import com.codibly.cleanchargebackend.energy.domain.EnergyForecastSnapshot;
 import com.codibly.cleanchargebackend.energy.domain.EnergyDailySnapshot;
 import com.codibly.cleanchargebackend.energy.domain.EnergyDataSource;
-import com.codibly.cleanchargebackend.energy.domain.GenerationSlot;
-import com.codibly.cleanchargebackend.geography.domain.CiRegion;
 import com.codibly.cleanchargebackend.shared.config.BusinessTimeConfiguration;
-import com.codibly.cleanchargebackend.shared.exception.InvalidRequestException;
+import com.codibly.cleanchargebackend.shared.exception.DependencyUnavailableException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -20,29 +18,24 @@ import java.util.List;
 @RequiredArgsConstructor
 public class EnergyMixService {
 
-    private final EnergyDataPort energyData;
+    private final EnergyForecastService forecasts;
     private final Clock clock;
 
     public EnergyDailySnapshot getDailyMix(Integer regionId) {
         Instant asOf = clock.instant();
         LocalDate today = asOf.atZone(BusinessTimeConfiguration.BUSINESS_ZONE).toLocalDate();
-        Instant from = today.atStartOfDay(BusinessTimeConfiguration.BUSINESS_ZONE).toInstant();
-        Instant to = today.plusDays(3).atStartOfDay(BusinessTimeConfiguration.BUSINESS_ZONE).toInstant();
-
-        List<GenerationSlot> slots;
-        if (regionId == null) {
-            slots = energyData.getNationalGeneration(from, to);
-        } else {
-            CiRegion.findById(regionId)
-                    .orElseThrow(() -> new InvalidRequestException("regionId must identify a supported DNO region"));
-            slots = energyData.getCiRegionGeneration(regionId, from, to);
+        EnergyForecastSnapshot snapshot = forecasts.loadThreeLondonDays(regionId, asOf);
+        if (snapshot.generationProvenance() == null) {
+            throw new DependencyUnavailableException("Carbon Intensity generation data is unavailable");
         }
+        List<com.codibly.cleanchargebackend.energy.domain.GenerationSlot> slots = snapshot.generationSlots();
         return new EnergyDailySnapshot(
                 EnergyDataSource.CARBON_INTENSITY_API,
                 asOf,
                 regionId,
                 DailyEnergyMixCalculator.calculateCurrent(slots, asOf),
-                DailyEnergyMixCalculator.calculateDays(slots, today, BusinessTimeConfiguration.BUSINESS_ZONE)
+                DailyEnergyMixCalculator.calculateDays(slots, today, BusinessTimeConfiguration.BUSINESS_ZONE),
+                snapshot.freshness(), snapshot.generationProvenance(), snapshot.intensityProvenance()
         );
     }
 }

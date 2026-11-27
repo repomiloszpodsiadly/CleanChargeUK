@@ -37,7 +37,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET,
                                 "/api/v1/energy/daily",
+                                "/api/v1/energy/forecast",
                                 "/api/v1/energy/regions",
+                                "/api/v1/energy/regions/forecast",
                                 "/api/v1/planner/optimal-window",
                                 "/actuator/health",
                                 "/actuator/health/liveness",

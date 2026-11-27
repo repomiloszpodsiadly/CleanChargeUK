@@ -9,8 +9,16 @@ public record EnergyDailySnapshot(
         Instant asOf,
         Integer regionId,
         CurrentEnergyMixSummary current,
-        List<DailyEnergyMixSummary> days
+        List<DailyEnergyMixSummary> days,
+        ForecastFreshness freshness,
+        EnergyMetricProvenance generationProvenance,
+        EnergyMetricProvenance intensityProvenance
 ) {
+    public EnergyDailySnapshot(EnergyDataSource source, Instant asOf, Integer regionId,
+                               CurrentEnergyMixSummary current, List<DailyEnergyMixSummary> days) {
+        this(source, asOf, regionId, current, days, null, null, null);
+    }
+
     public EnergyDailySnapshot {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(asOf, "asOf");

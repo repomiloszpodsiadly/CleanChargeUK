@@ -79,3 +79,10 @@ cleancharge:
     base-url: ${CARBON_API_BASE_URL:https://api.carbonintensity.org.uk}
     connect-timeout: 2s
     read-timeout: 5s
+  energy-cache:
+    fresh-ttl: ${ENERGY_CACHE_FRESH_TTL:5m}
+    maximum-stale-age: ${ENERGY_CACHE_MAXIMUM_STALE_AGE:60m}
+    logical-load-timeout: ${ENERGY_LOGICAL_LOAD_TIMEOUT:15s}
+    maximum-entries: ${ENERGY_CACHE_MAXIMUM_ENTRIES:64}
+    maximum-concurrent-loads: ${ENERGY_CACHE_MAXIMUM_CONCURRENT_LOADS:4}
+    maximum-in-flight-keys: ${ENERGY_CACHE_MAXIMUM_IN_FLIGHT_KEYS:64}

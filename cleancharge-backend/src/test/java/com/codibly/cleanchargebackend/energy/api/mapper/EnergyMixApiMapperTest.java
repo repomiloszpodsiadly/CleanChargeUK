@@ -31,7 +31,10 @@ class EnergyMixApiMapperTest {
         var current = new CurrentEnergyMixSummary(Instant.parse("2025-01-01T12:00:00Z"),
                 EnergyDataStatus.COMPLETE, mix, 0.0);
         var response = EnergyMixApiMapper.toResponse(new EnergyDailySnapshot(
-                EnergyDataSource.CARBON_INTENSITY_API, Instant.parse("2025-01-01T12:00:00Z"), null, current, days));
+                EnergyDataSource.CARBON_INTENSITY_API, Instant.parse("2025-01-01T12:00:00Z"), null, current, days,
+                ForecastFreshness.FRESH,
+                new EnergyMetricProvenance(Instant.parse("2025-01-01T11:59:00Z"), null),
+                new EnergyMetricProvenance(Instant.parse("2025-01-01T11:58:00Z"), null)));
 
         assertThat(response.source()).isEqualTo("carbon-intensity-api");
         assertThat(response.asOf()).isEqualTo(Instant.parse("2025-01-01T12:00:00Z"));
@@ -42,6 +45,9 @@ class EnergyMixApiMapperTest {
         assertThat(response.days().getFirst().coveragePercentage()).isEqualTo(50.0);
         assertThat(response.days().get(1).status()).isEqualTo(EnergyDataStatus.UNAVAILABLE);
         assertThat(response.days().get(1).cleanEnergyPercentage()).isNull();
+        assertThat(response.freshness()).isEqualTo(ForecastFreshness.FRESH);
+        assertThat(response.generationProvenance().fetchedAt()).isEqualTo(Instant.parse("2025-01-01T11:59:00Z"));
+        assertThat(response.intensityProvenance().fetchedAt()).isEqualTo(Instant.parse("2025-01-01T11:58:00Z"));
     }
 
     @Test

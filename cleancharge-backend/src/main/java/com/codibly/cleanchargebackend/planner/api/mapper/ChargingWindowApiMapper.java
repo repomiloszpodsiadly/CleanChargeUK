@@ -21,7 +21,17 @@ public final class ChargingWindowApiMapper {
                 window.coverage().expectedSlots(),
                 window.coverage().validSlots(),
                 window.coverage().coveragePercentage(),
-                window.coverage().status()
+                window.coverage().status(),
+                window.freshness(),
+                provenance(window.generationProvenance()),
+                provenance(window.intensityProvenance())
         );
+    }
+
+    private static com.codibly.cleanchargebackend.energy.api.dto.MetricProvenanceDto provenance(
+            com.codibly.cleanchargebackend.energy.domain.EnergyMetricProvenance provenance
+    ) {
+        return provenance == null ? null : new com.codibly.cleanchargebackend.energy.api.dto.MetricProvenanceDto(
+                provenance.fetchedAt(), provenance.publishedAt());
     }
 }
