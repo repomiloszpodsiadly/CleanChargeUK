@@ -1,9 +1,29 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
-import { DailyEnergyResponse, EnergyRegion, OptimalWindowResponse } from '../../core/models/energy.model';
+import {
+  DailyEnergyResponse,
+  EnergyForecastResponse,
+  EnergyRegion,
+  OptimalWindowResponse,
+} from '../../core/models/energy.model';
 import { EnergyApiService } from '../../core/services/energy-api.service';
 import { DashboardComponent } from './dashboard.component';
+
+vi.mock('chart.js/auto', () => ({
+  default: class {
+    data: unknown;
+    options: unknown;
+    destroyed = false;
+    updateCount = 0;
+    constructor(_target: unknown, configuration: { data: unknown; options: unknown }) {
+      this.data = configuration.data;
+      this.options = configuration.options;
+    }
+    update(): void { this.updateCount += 1; }
+    destroy(): void { this.destroyed = true; }
+  },
+}));
 
 describe('DashboardComponent', () => {
   const regions: EnergyRegion[] = [
@@ -21,6 +41,9 @@ describe('DashboardComponent', () => {
       { fuel: 'gas', percentage: 100 },
     ],
     currentCleanEnergyPercentage: 0,
+    freshness: 'FRESH',
+    generationProvenance: { fetchedAt: '2025-01-01T11:59:00Z', publishedAt: null },
+    intensityProvenance: { fetchedAt: '2025-01-01T11:58:00Z', publishedAt: null },
     days: [
       {
         date: '2025-01-01', expectedSlots: 48, validSlots: 24, coveragePercentage: 50,
@@ -44,11 +67,40 @@ describe('DashboardComponent', () => {
     status: 'AVAILABLE', start: '2030-01-01T13:00:00Z', end: '2030-01-01T16:00:00Z',
     averageCleanEnergyPercentage: 72.5,
     expectedSlots: 96, validSlots: 12, coveragePercentage: 12 * 100 / 96, coverageStatus: 'PARTIAL',
+    freshness: 'FRESH',
+    generationProvenance: { fetchedAt: '2030-01-01T11:59:00Z', publishedAt: null },
+    intensityProvenance: { fetchedAt: '2030-01-01T11:58:00Z', publishedAt: null },
+  });
+
+  const forecastResponse = (source = 'fixture'): EnergyForecastResponse => ({
+    regionId: null,
+    source,
+    asOf: '2030-01-01T12:00:00Z',
+    from: '2030-01-01T12:00:00Z',
+    to: '2030-01-03T12:00:00Z',
+    intervalMinutes: 30,
+    generation: {
+      expectedSlots: 96, validSlots: 95, coveragePercentage: 95 * 100 / 96,
+      status: 'PARTIAL', fetchedAt: '2030-01-01T11:59:00Z', publishedAt: null, freshness: 'FRESH',
+    },
+    intensity: {
+      expectedSlots: 96, validSlots: 94, coveragePercentage: 94 * 100 / 96,
+      status: 'PARTIAL', fetchedAt: '2030-01-01T11:58:00Z', publishedAt: null, freshness: 'FRESH',
+    },
+    slots: Array.from({ length: 96 }, (_, index) => ({
+      from: new Date(Date.parse('2030-01-01T12:00:00Z') + index * 30 * 60 * 1000).toISOString(),
+      to: new Date(Date.parse('2030-01-01T12:30:00Z') + index * 30 * 60 * 1000).toISOString(),
+      cleanEnergyPercentage: index === 1 ? null : index === 0 ? 0 : 55,
+      carbonIntensity: index === 1 || index === 2
+        ? null
+        : { forecast: index === 0 ? 0 : 120 + index, actual: null, unit: 'gCO2/kWh' },
+    })),
   });
 
   const apiMock = {
     getRegions: vi.fn<() => Observable<EnergyRegion[]>>(),
     getDaily: vi.fn<(regionId: number | null) => Observable<DailyEnergyResponse>>(),
+    getForecast: vi.fn<(regionId: number | null) => Observable<EnergyForecastResponse>>(),
     getOptimalWindow: vi.fn<(hours: number, regionId: number | null) => Observable<OptimalWindowResponse>>(),
   };
 
@@ -63,6 +115,7 @@ describe('DashboardComponent', () => {
     vi.resetAllMocks();
     apiMock.getRegions.mockReturnValue(of(regions));
     apiMock.getDaily.mockReturnValue(of(partialDaily()));
+    apiMock.getForecast.mockReturnValue(of(forecastResponse()));
     apiMock.getOptimalWindow.mockImplementation((hours) => of(availablePlanner(hours)));
 
     await TestBed.configureTestingModule({
@@ -82,9 +135,12 @@ describe('DashboardComponent', () => {
 
   it('loads national data by default and shows the three actual London dates', () => {
     expect(apiMock.getDaily).toHaveBeenCalledWith(null);
+    expect(apiMock.getForecast).toHaveBeenCalledWith(null);
     expect(apiMock.getOptimalWindow).toHaveBeenCalledWith(3, null);
     expect(component.selectedRegionName).toBe('Great Britain · National');
     expect(component.dailyState.kind).toBe('partial');
+    expect(component.forecastState.kind).toBe('partial');
+    expect(component.forecastData?.slots).toHaveLength(96);
     expect(component.displayDates).toEqual(['2025-01-01', '2025-01-02', '2025-01-03']);
     expect(fixture.nativeElement.textContent).toContain('Comparison is limited by incomplete coverage');
     expect(fixture.nativeElement.textContent).toContain('Forecast coverage');
@@ -149,6 +205,43 @@ describe('DashboardComponent', () => {
     expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls + 1);
     expect(apiMock.getDaily).toHaveBeenLastCalledWith(13);
     expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
+  });
+
+  it('refreshes only the selected forecast timeline when the forecast refresh is activated', () => {
+    component.selectRegion(13);
+    const forecastCalls = apiMock.getForecast.mock.calls.length;
+    const dailyCalls = apiMock.getDaily.mock.calls.length;
+    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
+
+    component.retryForecast();
+
+    expect(apiMock.getForecast).toHaveBeenCalledTimes(forecastCalls + 1);
+    expect(apiMock.getForecast).toHaveBeenLastCalledWith(13);
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
+  });
+
+  it('cancels obsolete forecast requests after rapid region changes', () => {
+    const firstA = new Subject<EnergyForecastResponse>();
+    const responseB = new Subject<EnergyForecastResponse>();
+    const lastA = new Subject<EnergyForecastResponse>();
+    let londonCalls = 0;
+    apiMock.getForecast.mockImplementation((regionId) => {
+      if (regionId === 13) return ++londonCalls === 1 ? firstA : lastA;
+      if (regionId === 5) return responseB;
+      return of(forecastResponse());
+    });
+
+    component.selectRegion(13);
+    component.selectRegion(5);
+    component.selectRegion(13);
+    responseB.next(forecastResponse('stale-B'));
+    firstA.next(forecastResponse('stale-A'));
+    expect(component.forecastState.kind).toBe('connecting');
+
+    lastA.next(forecastResponse('latest-A'));
+    expect(component.forecastState.kind).toBe('partial');
+    expect(component.forecastData?.source).toBe('latest-A');
   });
 
   it('requests the exact selected duration and renders NO_WINDOW without a nearby substitute', () => {

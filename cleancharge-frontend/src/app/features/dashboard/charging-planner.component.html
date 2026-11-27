@@ -39,6 +39,11 @@
         <span>Forecast coverage</span>
         <strong>{{ state.data.validSlots }} / {{ state.data.expectedSlots }} slots ·
           {{ state.data.coveragePercentage | number: '1.0-1' }}%</strong>
+        @if (state.data.freshness; as freshness) {
+          <span class="planner-result__freshness" [class.planner-result__freshness--stale]="freshness === 'STALE'">
+            {{ freshness === 'STALE' ? 'Stale snapshot' : 'Fresh snapshot' }}
+          </span>
+        }
         @if (state.data.coverageStatus === 'PARTIAL' && state.data.status === 'AVAILABLE') {
           <p role="status">Best window among the available forecast data.</p>
         }
@@ -49,6 +54,20 @@
           <p role="status">No valid forecast intervals are available to evaluate a window.</p>
         }
       </div>
+      @if (state.data.generationProvenance || state.data.intensityProvenance) {
+        <div class="planner-result__provenance" aria-label="Planner data fetch times">
+          @if (state.data.generationProvenance; as generationSource) {
+            <span>Generation fetched {{ formatLondonInstant(generationSource.fetchedAt) }} London time</span>
+          } @else {
+            <span>Generation fetch time unavailable</span>
+          }
+          @if (state.data.intensityProvenance; as intensitySource) {
+            <span>Carbon intensity fetched {{ formatLondonInstant(intensitySource.fetchedAt) }} London time</span>
+          } @else {
+            <span>Carbon intensity fetch time unavailable</span>
+          }
+        </div>
+      }
     }
 
     @if (state.kind === 'ready' && state.data.status === 'AVAILABLE' && !recommendationExpired) {

@@ -3,7 +3,7 @@ import { HttpClientTestingModule, HttpTestingController } from '@angular/common/
 import { firstValueFrom } from 'rxjs';
 
 import { EnergyApiService } from './energy-api.service';
-import { DailyEnergyResponse, EnergyRegion, OptimalWindowResponse } from '../models/energy.model';
+import { DailyEnergyResponse, EnergyForecastResponse, EnergyRegion, OptimalWindowResponse } from '../models/energy.model';
 
 describe('EnergyApiService', () => {
   let service: EnergyApiService;
@@ -35,15 +35,28 @@ describe('EnergyApiService', () => {
     await response;
   });
 
+  it('requests one national forecast timeline without a region parameter', async () => {
+    const response = firstValueFrom(service.getForecast(null));
+    const request = http.expectOne('/api/v1/energy/forecast');
+    expect(request.request.method).toBe('GET');
+    expect(request.request.params.has('regionId')).toBe(false);
+    request.flush({} as EnergyForecastResponse);
+    await response;
+  });
+
   it('passes a selected DNO region ID to daily and planner contracts', async () => {
     const daily = firstValueFrom(service.getDaily(13));
+    const forecast = firstValueFrom(service.getForecast(13));
     const planner = firstValueFrom(service.getOptimalWindow(5, 13));
     const dailyRequest = http.expectOne('/api/v1/energy/daily?regionId=13');
+    const forecastRequest = http.expectOne('/api/v1/energy/forecast?regionId=13');
     const plannerRequest = http.expectOne('/api/v1/planner/optimal-window?hours=5&regionId=13');
     expect(dailyRequest.request.method).toBe('GET');
+    expect(forecastRequest.request.method).toBe('GET');
     expect(plannerRequest.request.method).toBe('GET');
     dailyRequest.flush({} as DailyEnergyResponse);
+    forecastRequest.flush({} as EnergyForecastResponse);
     plannerRequest.flush({} as OptimalWindowResponse);
-    await Promise.all([daily, planner]);
+    await Promise.all([daily, forecast, planner]);
   });
 });
