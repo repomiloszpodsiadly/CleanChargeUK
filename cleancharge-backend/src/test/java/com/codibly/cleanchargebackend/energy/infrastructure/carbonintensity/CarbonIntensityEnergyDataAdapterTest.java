@@ -2,17 +2,16 @@ package com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity;
 
 import com.codibly.cleanchargebackend.energy.domain.FuelType;
 import com.codibly.cleanchargebackend.energy.domain.GenerationSlot;
-import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.GenerationApiResponse;
+import com.codibly.cleanchargebackend.energy.domain.CarbonIntensitySlot;
+import com.codibly.cleanchargebackend.energy.domain.RegionalEnergySlot;
 import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.GenerationIntervalDto;
 import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.GenerationMixDto;
-import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.RegionIdApiResponse;
-import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.RegionIdIntervalDto;
-import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.RegionIdItemDto;
-import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.RegionalIntensityDto;
 import com.codibly.cleanchargebackend.geography.domain.CiRegion;
 import com.codibly.cleanchargebackend.shared.exception.DependencyUnavailableException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.ResourceAccessException;
@@ -23,6 +22,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.ArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -39,6 +40,8 @@ class CarbonIntensityEnergyDataAdapterTest {
     private static final Instant TO = Instant.parse("2025-01-01T11:00:00Z");
     private static final String NATIONAL_URL = "http://carbon/generation/{from}/{to}";
     private static final String REGIONAL_URL = "http://carbon/regional/intensity/{from}/{to}/regionid/{regionid}";
+    private static final String NATIONAL_INTENSITY_URL = "http://carbon/intensity/{from}/{to}";
+    private static final String REGIONAL_BATCH_URL = "http://carbon/regional/intensity/{from}/{to}";
 
     private RestTemplate restTemplate;
     private CarbonIntensityEnergyDataAdapter adapter;
@@ -58,7 +61,7 @@ class CarbonIntensityEnergyDataAdapterTest {
         GenerationIntervalDto before = interval("2025-01-01T09:30:00Z", "2025-01-01T10:00:00Z");
         GenerationIntervalDto after = interval("2025-01-01T11:00:00Z", "2025-01-01T11:30:00Z");
         when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
-                .thenReturn(json(new GenerationApiResponse(List.of(second, before, first, first, after))));
+                .thenReturn(generationResponse(second, before, first, first, after));
 
         List<GenerationSlot> result = adapter.getNationalGeneration(FROM, TO);
 
@@ -73,7 +76,7 @@ class CarbonIntensityEnergyDataAdapterTest {
     @Test
     void validEmptyResponseIsDifferentFromMissingResponseData() {
         when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
-                .thenReturn(json(new GenerationApiResponse(List.of())));
+                .thenReturn(generationResponse());
         assertThat(adapter.getNationalGeneration(FROM, TO)).isEmpty();
 
         when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
@@ -89,7 +92,7 @@ class CarbonIntensityEnergyDataAdapterTest {
                 .hasMessageContaining("incomplete national");
 
         when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
-                .thenReturn(json(new GenerationApiResponse(null)));
+                .thenReturn("{\"data\":null}");
         assertThatThrownBy(() -> adapter.getNationalGeneration(FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
                 .hasMessageContaining("incomplete national");
@@ -98,9 +101,7 @@ class CarbonIntensityEnergyDataAdapterTest {
     @Test
     void preservesAValidPartialResponseForCoverageCalculation() {
         when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
-                .thenReturn(json(new GenerationApiResponse(List.of(
-                        interval("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z")
-                ))));
+                .thenReturn(generationResponse(interval("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z")));
 
         List<GenerationSlot> result = adapter.getNationalGeneration(FROM, TO);
 
@@ -136,9 +137,9 @@ class CarbonIntensityEnergyDataAdapterTest {
                 .thenAnswer(invocation -> {
                     int regionId = (int) invocation.getArgument(4);
                     CiRegion region = CiRegion.fromId(regionId);
-                    return json(regionResponse(regionId, region.getShortName(), List.of(
+                    return regionResponse(regionId, region.getShortName(), List.of(
                             intervalDto("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z")
-                    )));
+                    ));
                 });
 
         assertThat(adapter.getCiRegionGeneration(CiRegion.NORTH_WALES.getId(), FROM, TO)).hasSize(1);
@@ -156,23 +157,22 @@ class CarbonIntensityEnergyDataAdapterTest {
     @Test
     void rejectsMismatchedRegionIdAndAcceptsAuthenticDescriptiveMetadata() {
         when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
-                .thenReturn(json(regionResponse(2, CiRegion.SOUTH_SCOTLAND.getShortName(), List.of())));
+                .thenReturn(regionResponse(2, CiRegion.SOUTH_SCOTLAND.getShortName(), List.of()));
         assertThatThrownBy(() -> adapter.getCiRegionGeneration(1, FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
                 .hasMessageContaining("different region");
 
         when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
-                .thenReturn(json(regionResponse(6, "North Wales & Merseyside", List.of(
+                .thenReturn(regionResponse(6, "North Wales & Merseyside", List.of(
                         intervalDto("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z")
-                ))));
+                )));
         assertThat(adapter.getCiRegionGeneration(6, FROM, TO)).hasSize(1);
     }
 
     @Test
     void rejectsDuplicateRegionEntriesInsteadOfSelectingByPosition() {
-        RegionIdItemDto northWales = new RegionIdItemDto(6, "SP Manweb", "North Wales & Merseyside", List.of());
         when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
-                .thenReturn(json(new RegionIdApiResponse(List.of(northWales, northWales))));
+                .thenReturn("{\"data\":[{\"regionid\":6,\"data\":[]},{\"regionid\":6,\"data\":[]}]}");
 
         assertThatThrownBy(() -> adapter.getCiRegionGeneration(6, FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
@@ -182,7 +182,7 @@ class CarbonIntensityEnergyDataAdapterTest {
     @Test
     void emptyRegionalIntervalListIsAValidEmptyResult() {
         when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
-                .thenReturn(json(regionResponse(1, CiRegion.NORTH_SCOTLAND.getShortName(), List.of())));
+                .thenReturn(regionResponse(1, CiRegion.NORTH_SCOTLAND.getShortName(), List.of()));
 
         assertThat(adapter.getCiRegionGeneration(1, FROM, TO)).isEmpty();
     }
@@ -193,7 +193,7 @@ class CarbonIntensityEnergyDataAdapterTest {
                 "2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z", List.of()
         );
         when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
-                .thenReturn(json(new GenerationApiResponse(List.of(invalid))));
+                .thenReturn(generationResponse(invalid));
 
         assertThatThrownBy(() -> adapter.getNationalGeneration(FROM, TO))
                 .isInstanceOf(DependencyUnavailableException.class)
@@ -206,9 +206,7 @@ class CarbonIntensityEnergyDataAdapterTest {
                 "2025-01-01T10:30:00Z", "2025-01-01T11:00:00Z", List.of()
         );
         when(restTemplate.getForObject(eq(NATIONAL_URL), eq(String.class), anyString(), anyString()))
-                .thenReturn(json(new GenerationApiResponse(List.of(
-                        interval("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z"), invalid
-                ))));
+                .thenReturn(generationResponse(interval("2025-01-01T10:00:00Z", "2025-01-01T10:30:00Z"), invalid));
 
         List<GenerationSlot> result = adapter.getNationalGeneration(FROM, TO);
 
@@ -216,16 +214,166 @@ class CarbonIntensityEnergyDataAdapterTest {
         assertThat(result.getFirst().from()).isEqualTo(OffsetDateTime.parse("2025-01-01T10:00:00Z"));
     }
 
+    @Test
+    void nationalIntensityKeepsZeroAndDoesNotCoerceStringsOrDiscardTheOtherMetric() {
+        when(restTemplate.getForObject(eq(NATIONAL_INTENSITY_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn("""
+                        {"data":[
+                          {"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z","intensity":{"forecast":"100","actual":0}},
+                          {"from":"2025-01-01T10:30Z","to":"2025-01-01T11:00Z","intensity":{"forecast":0,"actual":null}}
+                        ]}
+                        """);
+
+        List<CarbonIntensitySlot> result = adapter.getNationalCarbonIntensity(FROM, TO);
+
+        assertThat(result).hasSize(2);
+        assertThat(result.get(0).forecast()).isNull();
+        assertThat(result.get(0).actual()).isEqualByComparingTo("0");
+        assertThat(result.get(1).forecast()).isEqualByComparingTo("0");
+        assertThat(result.get(1).actual()).isNull();
+        verify(restTemplate).getForObject(eq(NATIONAL_INTENSITY_URL), eq(String.class),
+                eq("2025-01-01T10:00Z"), eq("2025-01-01T11:00Z"));
+    }
+
+    @Test
+    void regionalBatchFiltersAggregatesAndKeepsEachValidMetricAndRegionIndependently() {
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode response = mapper.createObjectNode();
+        ArrayNode intervals = mapper.createArrayNode();
+        ObjectNode interval = mapper.createObjectNode();
+        interval.put("from", "2025-01-01T10:00Z");
+        interval.put("to", "2025-01-01T10:30Z");
+        ArrayNode regions = mapper.createArrayNode();
+        for (int id = 1; id <= 18; id++) {
+            if (id == 4) continue; // provider can omit an unavailable DNO
+            ObjectNode region = mapper.createObjectNode();
+            region.put("regionid", id);
+            region.put("dnoregion", "provider name");
+            region.put("shortname", "provider label");
+            region.set("generationmix", mixNode(mapper));
+            ObjectNode intensity = mapper.createObjectNode();
+            intensity.put("forecast", 0);
+            region.set("intensity", intensity);
+            if (id == 1) {
+                ((ObjectNode) region.path("generationmix").get(0)).put("perc", "not-a-number");
+            }
+            if (id == 2) {
+                intensity.put("forecast", "not-a-number");
+                intensity.put("actual", 80);
+            }
+            regions.add(region);
+        }
+        interval.set("regions", regions);
+        intervals.add(interval);
+        response.set("data", intervals);
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(json(response));
+
+        List<RegionalEnergySlot> result = adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30)));
+
+        assertThat(result).hasSize(13);
+        assertThat(result).extracting(RegionalEnergySlot::regionId).doesNotContain(4, 15, 16, 17, 18);
+        RegionalEnergySlot region1 = result.stream().filter(slot -> slot.regionId() == 1).findFirst().orElseThrow();
+        assertThat(region1.generation()).isNull();
+        assertThat(region1.carbonIntensity().forecast()).isEqualByComparingTo("0");
+        RegionalEnergySlot region2 = result.stream().filter(slot -> slot.regionId() == 2).findFirst().orElseThrow();
+        assertThat(region2.generation()).isNotNull();
+        assertThat(region2.carbonIntensity().forecast()).isNull();
+        assertThat(region2.carbonIntensity().actual()).isEqualByComparingTo("80");
+        verify(restTemplate).getForObject(eq(REGIONAL_BATCH_URL), eq(String.class),
+                eq("2025-01-01T10:00Z"), eq("2025-01-01T10:30Z"));
+    }
+
+    @Test
+    void regionalBatchAcceptsAllFourteenDnoRegionsInOneProviderCall() {
+        List<Map<String, Object>> regions = new ArrayList<>();
+        for (int id = 1; id <= 14; id++) {
+            regions.add(Map.of("regionid", id, "generationmix", fullMix(),
+                    "intensity", Map.of("forecast", id)));
+        }
+        String interval = json(Map.of("data", List.of(Map.of(
+                "from", "2025-01-01T10:00Z", "to", "2025-01-01T10:30Z", "regions", regions))));
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(interval);
+
+        List<RegionalEnergySlot> result = adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30)));
+
+        assertThat(result).hasSize(14);
+        assertThat(result).extracting(RegionalEnergySlot::regionId).containsExactly(1, 2, 3, 4, 5, 6, 7,
+                8, 9, 10, 11, 12, 13, 14);
+        verify(restTemplate).getForObject(eq(REGIONAL_BATCH_URL), eq(String.class),
+                eq("2025-01-01T10:00Z"), eq("2025-01-01T10:30Z"));
+    }
+
+    @Test
+    void emptyRegionalBatchIsAValidEmptyProviderResult() {
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn("{\"data\":[]}");
+
+        assertThat(adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30)))).isEmpty();
+    }
+
+    @Test
+    void structurallyValidRegionalBatchWithUnavailableMetricsIsNotAProviderFailure() {
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn("""
+                        {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z","regions":[
+                          {"regionid":1,"generationmix":null,"intensity":{"forecast":null,"actual":null}}
+                        ]}]}
+                        """);
+
+        assertThat(adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30)))).isEmpty();
+    }
+
+    @Test
+    void rejectsWhollyCorruptedNonemptyRegionalBatches() {
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(
+                        "{\"data\":[{\"unexpected\":\"invalid interval\"}]}",
+                        """
+                                {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z",
+                                  "regions":"invalid"}]}
+                                """,
+                        """
+                                {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z","regions":[
+                                  {"regionid":"1","generationmix":[],"intensity":{"forecast":0}}
+                                ]}]}
+                                """,
+                        """
+                                {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z","regions":[
+                                  {"regionid":1,"generationmix":[],"intensity":{"forecast":null,"actual":null}}
+                                ]}]}
+                                """,
+                        """
+                                {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z","regions":[
+                                  {"regionid":1,"generationmix":[],"intensity":{"forecast":null,"actual":null}},
+                                  {"regionid":1,"generationmix":[],"intensity":{"forecast":null,"actual":null}}
+                                ]}]}
+                                """);
+
+        for (int response = 0; response < 5; response++) {
+            assertThatThrownBy(() -> adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30))))
+                    .isInstanceOf(DependencyUnavailableException.class)
+                    .hasMessageContaining("no usable DNO data");
+        }
+    }
+
     private static GenerationIntervalDto interval(String from, String to) {
         return new GenerationIntervalDto(from, to, fullMix());
     }
 
-    private static RegionIdIntervalDto intervalDto(String from, String to) {
-        return new RegionIdIntervalDto(from, to, new RegionalIntensityDto(100, 90, "low"), fullMix());
+    private static Map<String, Object> intervalDto(String from, String to) {
+        return Map.of("from", from, "to", to, "intensity", Map.of("forecast", 100, "actual", 90),
+                "generationmix", fullMix());
     }
 
-    private static RegionIdApiResponse regionResponse(int regionId, String shortName, List<RegionIdIntervalDto> intervals) {
-        return new RegionIdApiResponse(List.of(new RegionIdItemDto(regionId, "DNO", shortName, intervals)));
+    private static String regionResponse(int regionId, String shortName, List<Map<String, Object>> intervals) {
+        return json(Map.of("data", List.of(Map.of("regionid", regionId, "dnoregion", "DNO",
+                "shortname", shortName, "data", intervals))));
+    }
+
+    private static String generationResponse(GenerationIntervalDto... intervals) {
+        return json(Map.of("data", List.of(intervals)));
     }
 
     private static List<GenerationMixDto> fullMix() {
@@ -240,6 +388,17 @@ class CarbonIntensityEnergyDataAdapterTest {
                 new GenerationMixDto("wind", 6.8),
                 new GenerationMixDto("solar", 18.1)
         );
+    }
+
+    private static ArrayNode mixNode(ObjectMapper mapper) {
+        ArrayNode values = mapper.createArrayNode();
+        for (GenerationMixDto item : fullMix()) {
+            ObjectNode value = mapper.createObjectNode();
+            value.put("fuel", item.fuel());
+            value.put("perc", item.perc());
+            values.add(value);
+        }
+        return values;
     }
 
     private static String json(Object value) {

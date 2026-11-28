@@ -14,7 +14,8 @@ public record ForecastCoverage(
     public ForecastCoverage {
         Objects.requireNonNull(status, "status");
         if (expectedSlots <= 0 || validSlots < 0 || validSlots > expectedSlots
-                || !Double.isFinite(coveragePercentage) || coveragePercentage < 0.0 || coveragePercentage > 100.0
+                || !Double.isFinite(coveragePercentage)
+                || Double.compare(coveragePercentage, validSlots * 100.0 / expectedSlots) != 0
                 || status != statusFor(expectedSlots, validSlots)) {
             throw new IllegalArgumentException("Invalid planner forecast coverage");
         }

@@ -1,0 +1,181 @@
+<section class="forecast-card" aria-labelledby="forecast-title">
+  <header class="forecast-card__header">
+    <div>
+      <p class="section-eyebrow">Energy outlook</p>
+      <h2 id="forecast-title">{{ forecastSnapshotExpired ? 'Historical forecast snapshot' : 'Next 48 hours' }}</h2>
+      <p class="forecast-card__description">
+        Half-hour clean generation and carbon intensity for {{ regionName }}.
+      </p>
+    </div>
+    <button
+      type="button"
+      class="forecast-card__refresh"
+      [disabled]="state.kind === 'connecting' || state.kind === 'loading'"
+      (click)="retry.emit()">
+      Refresh forecast
+    </button>
+  </header>
+
+  @if (data; as forecast) {
+    <div class="forecast-card__snapshot">
+      <span>{{ forecast.source }}</span>
+      <span>Snapshot as of {{ formatTime(forecast.asOf) }} London time · Original period {{ formatTime(forecast.from) }}–{{ formatTime(forecast.to) }}</span>
+    </div>
+
+    <div class="forecast-quality" aria-label="Forecast quality by metric">
+      <section class="forecast-quality__metric" aria-labelledby="generation-quality-title">
+        <div class="forecast-quality__heading">
+          <h3 id="generation-quality-title">Clean generation</h3>
+          @if (forecast.generation.freshness; as generationFreshness) {
+            <span class="quality-badge"
+              [class.quality-badge--stale]="generationFreshness === 'STALE'">
+              {{ freshnessLabel(generationFreshness) }}
+            </span>
+          }
+        </div>
+        <p class="forecast-quality__coverage">
+          <strong>{{ forecast.generation.validSlots }} / {{ forecast.generation.expectedSlots }}</strong>
+          <span>half-hours · {{ forecast.generation.coveragePercentage | number: '1.0-1' }}%</span>
+        </p>
+        <p class="forecast-quality__status">{{ forecast.generation.status | lowercase }} coverage</p>
+        <p class="forecast-quality__time">{{ formatMetricTime(forecast.generation.fetchedAt) }}</p>
+        <p class="forecast-quality__time">{{ formatMetricAge(forecast.generation.fetchedAt) }}</p>
+      </section>
+
+      <section class="forecast-quality__metric" aria-labelledby="intensity-quality-title">
+        <div class="forecast-quality__heading">
+          <h3 id="intensity-quality-title">Carbon intensity</h3>
+          @if (forecast.intensity.freshness; as intensityFreshness) {
+            <span class="quality-badge"
+              [class.quality-badge--stale]="intensityFreshness === 'STALE'">
+              {{ freshnessLabel(intensityFreshness) }}
+            </span>
+          }
+        </div>
+        <p class="forecast-quality__coverage">
+          <strong>{{ forecast.intensity.validSlots }} / {{ forecast.intensity.expectedSlots }}</strong>
+          <span>half-hours · {{ forecast.intensity.coveragePercentage | number: '1.0-1' }}%</span>
+        </p>
+        <p class="forecast-quality__status">{{ forecast.intensity.status | lowercase }} coverage</p>
+        <p class="forecast-quality__time">{{ formatMetricTime(forecast.intensity.fetchedAt) }}</p>
+        <p class="forecast-quality__time">{{ formatMetricAge(forecast.intensity.fetchedAt) }}</p>
+      </section>
+    </div>
+
+    @if (forecast.generation.freshness === 'STALE' || forecast.intensity.freshness === 'STALE') {
+      <p class="forecast-notice forecast-notice--stale" role="status">
+        The server marked this response stale at fetch time. Showing the last successful snapshot; timestamps above show when the data was received. Refresh the forecast to check for newer data.
+      </p>
+    }
+
+    @if (forecastSnapshotExpired) {
+      <p class="forecast-notice forecast-notice--stale" role="status">
+        This snapshot is older than the 60-minute maximum age or its original forecast period has ended. It is historical reference, not the current grid. Refresh the forecast to check for current data.
+      </p>
+    } @else if (refreshRecommended) {
+      <p class="forecast-notice" role="status">
+        A refresh is recommended. Age is measured from the recorded fetch time; freshness above is the server's status at fetch, not a live check.
+      </p>
+    }
+
+    @if (state.kind === 'partial'
+      && (forecast.generation.status !== 'COMPLETE' || forecast.intensity.status !== 'COMPLETE')) {
+      <p class="forecast-notice" role="status">
+        Some half-hours are missing. Gaps remain blank; values are not estimated.
+      </p>
+    }
+  }
+
+  @if (state.kind === 'connecting' || state.kind === 'loading') {
+    <div class="forecast-state" role="status" aria-live="polite">
+      <span class="forecast-state__spinner" aria-hidden="true"></span>
+      <span>Loading the forecast for this region…</span>
+    </div>
+  }
+
+  @if (state.kind === 'error') {
+    <div class="forecast-state forecast-state--error" role="alert">
+      <p>{{ state.message }}</p>
+      <button type="button" class="forecast-card__refresh" (click)="retry.emit()">Try again</button>
+    </div>
+  }
+
+  @if (state.kind === 'empty') {
+    <div class="forecast-state" role="status">
+      <p>No clean generation or carbon-intensity intervals are available for this forecast.</p>
+      <button type="button" class="forecast-card__refresh" (click)="retry.emit()">Check again</button>
+    </div>
+  }
+
+  @if (data; as chartData) {
+    @if (state.kind === 'ready' || state.kind === 'partial') {
+    <div class="forecast-legend" aria-label="Chart series">
+      <span><i class="forecast-legend__swatch forecast-legend__swatch--clean" aria-hidden="true"></i>Clean generation (%)</span>
+      <span><i class="forecast-legend__swatch forecast-legend__swatch--forecast" aria-hidden="true"></i>Intensity forecast (gCO2/kWh)</span>
+      <span><i class="forecast-legend__swatch forecast-legend__swatch--actual" aria-hidden="true"></i>Intensity actual (gCO2/kWh)</span>
+      @if (recommendationRange) {
+        <span><i class="forecast-legend__swatch forecast-legend__swatch--window" aria-hidden="true"></i>Planner window</span>
+      }
+    </div>
+
+    @if (chartUnavailable) {
+      <p class="forecast-card__chart-note" role="status">
+        The interactive chart is unavailable in this browser. The accessible half-hour data table remains available below.
+        <button type="button" class="forecast-card__chart-retry" (click)="retryChart()">Try the chart again</button>
+      </p>
+    }
+    <div class="forecast-chart" aria-label="Energy forecast chart" [hidden]="chartUnavailable">
+      <canvas #chartCanvas aria-hidden="true"></canvas>
+    </div>
+
+    <p class="forecast-card__chart-note">
+      London local time · separate scales for clean generation and emissions · missing intervals are shown as gaps.
+    </p>
+
+    <details class="forecast-table-details">
+      <summary>Open the accessible half-hour data table</summary>
+      <div class="forecast-table-scroll" role="region" aria-label="Half-hour forecast data" tabindex="0">
+        <table>
+          <caption>Forecast values aligned to the UTC intervals shown in the chart. Times are displayed in London time.</caption>
+          <thead>
+            <tr>
+              <th scope="col">London interval</th>
+              <th scope="col">Clean generation</th>
+              <th scope="col">Intensity forecast</th>
+              <th scope="col">Intensity actual</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (slot of chartData.slots; track slot.from) {
+              <tr>
+                <th scope="row">{{ formatTime(slot.from) }}</th>
+                <td>
+                  @if (slot.cleanEnergyPercentage !== null) {
+                    {{ slot.cleanEnergyPercentage | number: '1.0-1' }}%
+                  } @else {
+                    <span class="forecast-table__missing">No data</span>
+                  }
+                </td>
+                <td>
+                  @if (slot.carbonIntensity?.forecast !== null && slot.carbonIntensity?.forecast !== undefined) {
+                    {{ slot.carbonIntensity.forecast }} gCO2/kWh
+                  } @else {
+                    <span class="forecast-table__missing">No forecast</span>
+                  }
+                </td>
+                <td>
+                  @if (slot.carbonIntensity?.actual !== null && slot.carbonIntensity?.actual !== undefined) {
+                    {{ slot.carbonIntensity.actual }} gCO2/kWh
+                  } @else {
+                    <span class="forecast-table__missing">No actual</span>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </details>
+    }
+  }
+</section>

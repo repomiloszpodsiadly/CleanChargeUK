@@ -8,6 +8,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
   DailyEnergyResponse,
+  EnergyForecastResponse,
   EnergyRegion,
   OptimalWindowResponse,
   ResourceState,
@@ -21,11 +22,13 @@ import {
   nextLondonMidnight,
   parseLondonInstant,
 } from '../../shared/london-time';
+import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
 import { ChargingPlannerComponent } from './charging-planner.component';
 import { EnergyDayCardComponent } from './energy-day-card.component';
 import { EnergyMixVisualizationComponent } from './energy-mix-visualization.component';
+import { EnergyForecastChartComponent } from './energy-forecast-chart.component';
 
-const API_TIMEOUT_MS = 95_000;
+const API_TIMEOUT_MS = 25_000;
 const PLANNER_DEBOUNCE_MS = 180;
 
 interface PlannerSelection {
@@ -42,7 +45,13 @@ interface PlannerRequest {
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, ChargingPlannerComponent, EnergyDayCardComponent, EnergyMixVisualizationComponent],
+  imports: [
+    CommonModule,
+    ChargingPlannerComponent,
+    EnergyDayCardComponent,
+    EnergyMixVisualizationComponent,
+    EnergyForecastChartComponent,
+  ],
   templateUrl: './dashboard.component.html',
   styleUrls: ['./dashboard.component.css'],
 })
@@ -51,6 +60,7 @@ export class DashboardComponent implements OnInit {
   private readonly changeDetectorRef = inject(ChangeDetectorRef);
   private readonly regionSelection = new BehaviorSubject<number | null>(null);
   private readonly retryDailyRequest = new Subject<void>();
+  private readonly retryForecastRequest = new Subject<void>();
   private readonly plannerRequests = new Subject<PlannerRequest>();
   private readonly energyApi = inject(EnergyApiService);
   private plannerSelection: PlannerSelection = { regionId: null, hours: 3 };
@@ -63,11 +73,13 @@ export class DashboardComponent implements OnInit {
   selectedRegionId: number | null = null;
   selectedHours = 3;
   dailyState: ResourceState<DailyEnergyResponse> = { kind: 'connecting' };
+  forecastState: ResourceState<EnergyForecastResponse> = { kind: 'connecting' };
   plannerState: ResourceState<OptimalWindowResponse> = { kind: 'connecting' };
 
   ngOnInit(): void {
     this.loadRegions();
     this.loadDailyMix();
+    this.loadForecast();
     this.loadPlanner();
     this.destroyRef.onDestroy(() => this.clearClockTimer());
     if (typeof document !== 'undefined') {
@@ -86,6 +98,10 @@ export class DashboardComponent implements OnInit {
 
   get dailyData(): DailyEnergyResponse | null {
     return 'data' in this.dailyState ? this.dailyState.data : null;
+  }
+
+  get forecastData(): EnergyForecastResponse | null {
+    return 'data' in this.forecastState ? this.forecastState.data : null;
   }
 
   get displayDates(): string[] {
@@ -131,6 +147,7 @@ export class DashboardComponent implements OnInit {
     if (regionId === this.selectedRegionId) return;
     this.selectedRegionId = regionId;
     this.dailyState = { kind: 'connecting' };
+    this.forecastState = { kind: 'connecting' };
     this.plannerState = { kind: 'connecting' };
     this.regionSelection.next(regionId);
     this.plannerSelection = { ...this.plannerSelection, regionId };
@@ -167,6 +184,11 @@ export class DashboardComponent implements OnInit {
     this.plannerState = { kind: 'connecting' };
     this.plannerRequests.next({ selection: this.plannerSelection, immediate: true, force: true });
     this.refreshLocalClock();
+  }
+
+  retryForecast(): void {
+    this.forecastState = { kind: 'connecting' };
+    this.retryForecastRequest.next();
   }
 
   retryRegions(): void {
@@ -219,6 +241,27 @@ export class DashboardComponent implements OnInit {
       )
       .subscribe((state) => {
         this.dailyState = state;
+        this.refreshLocalClock();
+      });
+  }
+
+  private loadForecast(): void {
+    combineLatest([this.regionSelection, this.retryForecastRequest.pipe(startWith(undefined))])
+      .pipe(
+        switchMap(([regionId]) =>
+          this.energyApi.getForecast(regionId).pipe(
+            timeout({ first: API_TIMEOUT_MS }),
+            map((data) => this.toForecastState(data)),
+            catchError(() => of({
+              kind: 'error', message: 'The energy forecast is temporarily unavailable.',
+            } as ResourceState<EnergyForecastResponse>)),
+            startWith({ kind: 'connecting' } as ResourceState<EnergyForecastResponse>),
+          ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((state) => {
+        this.forecastState = state;
         this.refreshLocalClock();
       });
   }
@@ -285,6 +328,20 @@ export class DashboardComponent implements OnInit {
       }
     }
 
+    const forecast = this.forecastData;
+    if (forecast !== null) {
+      for (const fetchedAtValue of [forecast.generation.fetchedAt, forecast.intensity.fetchedAt]) {
+        this.addForecastAgeBoundaries(boundaries, fetchedAtValue);
+      }
+      const timelineEnd = parseLondonInstant(forecast.to);
+      if (timelineEnd !== null && timelineEnd > this.now) boundaries.push(timelineEnd);
+    }
+
+    if (this.plannerState.kind === 'ready') {
+      this.addForecastAgeBoundaries(boundaries, this.plannerState.data.generationProvenance?.fetchedAt ?? null);
+      this.addForecastAgeBoundaries(boundaries, this.plannerState.data.intensityProvenance?.fetchedAt ?? null);
+    }
+
     if (boundaries.length === 0) return;
     const nextBoundary = Math.min(...boundaries);
     this.clockTimer = setTimeout(() => this.refreshLocalClock(), Math.max(1, nextBoundary - this.now));
@@ -295,6 +352,15 @@ export class DashboardComponent implements OnInit {
     this.clockTimer = null;
   }
 
+  private addForecastAgeBoundaries(boundaries: number[], fetchedAtValue: string | null): void {
+    const fetchedAt = fetchedAtValue === null ? null : parseLondonInstant(fetchedAtValue);
+    if (fetchedAt === null) return;
+    const refreshBoundary = fetchedAt + FORECAST_REFRESH_AFTER_MS;
+    const expiryBoundary = fetchedAt + FORECAST_MAXIMUM_AGE_MS + 1;
+    if (refreshBoundary > this.now) boundaries.push(refreshBoundary);
+    if (expiryBoundary > this.now) boundaries.push(expiryBoundary);
+  }
+
   private toDailyState(data: DailyEnergyResponse): ResourceState<DailyEnergyResponse> {
     if (data.days.length === 0 || data.days.every((day) => day.status === 'UNAVAILABLE')) {
       return { kind: 'empty', data };
@@ -302,6 +368,17 @@ export class DashboardComponent implements OnInit {
     const hasPartialCoverage = data.currentStatus !== 'COMPLETE'
       || data.days.some((day) => day.status !== 'COMPLETE');
     return hasPartialCoverage ? { kind: 'partial', data } : { kind: 'ready', data };
+  }
+
+  private toForecastState(data: EnergyForecastResponse): ResourceState<EnergyForecastResponse> {
+    if (data.generation.validSlots === 0 && data.intensity.validSlots === 0) {
+      return { kind: 'empty', data };
+    }
+    const hasPartialQuality = data.generation.status !== 'COMPLETE'
+      || data.intensity.status !== 'COMPLETE'
+      || data.generation.freshness === 'STALE'
+      || data.intensity.freshness === 'STALE';
+    return hasPartialQuality ? { kind: 'partial', data } : { kind: 'ready', data };
   }
 
 }

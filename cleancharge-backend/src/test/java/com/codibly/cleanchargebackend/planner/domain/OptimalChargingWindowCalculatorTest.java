@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -162,6 +163,64 @@ class OptimalChargingWindowCalculatorTest {
         assertThat(result.start()).isEqualTo(now);
         assertThat(result.averageCleanEnergyPercentage()).isEqualTo(15.15);
     }
+
+    @Test
+    void matchesAnIndependentBruteForceOracleForSmallGappedTimelines() {
+        Instant now = Instant.parse("2025-01-01T00:00:00Z");
+        double[] clean = {10.1, 20.2, 99.9, 0, 45.4, 75.6, 80.8, 20.0, 50.0, 0, 60.0, 70.0};
+        List<GenerationSlot> input = new ArrayList<>();
+        for (int index = 0; index < clean.length; index++) {
+            if (index == 3 || index == 9) continue; // deliberate missing intervals
+            GenerationSlot value = slot(now.plusSeconds(1800L * index), clean[index]);
+            input.add(value);
+            if (index == 5) input.add(value); // harmless duplicate that the oracle collapses by UTC start
+        }
+
+        for (int hours = 1; hours <= 3; hours++) {
+            OracleWindow expected = bruteForce(input, hours, now);
+            ChargingWindow actual = OptimalChargingWindowCalculator.calculate(hours, input, now);
+            assertThat(actual.start()).isEqualTo(expected.start());
+            assertThat(actual.end()).isEqualTo(expected.end());
+            if (expected.start() == null) assertThat(actual.status()).isEqualTo(WindowStatus.NO_WINDOW);
+            else assertThat(actual.averageCleanEnergyPercentage()).isCloseTo(expected.average(),
+                    org.assertj.core.data.Offset.offset(0.0000001));
+        }
+    }
+
+    private static OracleWindow bruteForce(List<GenerationSlot> input, int hours, Instant now) {
+        Map<Instant, GenerationSlot> byStart = new TreeMap<>();
+        input.forEach(slot -> byStart.putIfAbsent(slot.from().toInstant(), slot));
+        int required = hours * 2;
+        double best = Double.NEGATIVE_INFINITY;
+        Instant bestStart = null;
+        Instant bestEnd = null;
+        for (GenerationSlot candidate : byStart.values()) {
+            Instant start = candidate.from().toInstant();
+            if (start.isBefore(now)) continue;
+            double sum = 0;
+            boolean complete = true;
+            for (int offset = 0; offset < required; offset++) {
+                GenerationSlot slot = byStart.get(start.plusSeconds(offset * 1800L));
+                if (slot == null || !slot.to().toInstant().equals(slot.from().toInstant().plusSeconds(1800))) {
+                    complete = false;
+                    break;
+                }
+                sum += slot.fuelShare().entrySet().stream()
+                        .filter(entry -> entry.getKey().isClean())
+                        .mapToDouble(Map.Entry::getValue)
+                        .sum();
+            }
+            if (complete && sum > best) {
+                best = sum;
+                bestStart = start;
+                bestEnd = start.plusSeconds(required * 1800L);
+            }
+        }
+        return bestStart == null ? new OracleWindow(null, null, null)
+                : new OracleWindow(bestStart, bestEnd, best / required);
+    }
+
+    private record OracleWindow(Instant start, Instant end, Double average) {}
 
     private static List<GenerationSlot> slots(Instant start, int count, double clean) {
         List<GenerationSlot> result = new ArrayList<>();

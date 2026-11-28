@@ -128,10 +128,29 @@
   font-variant-numeric: tabular-nums;
 }
 
+.planner-result__freshness {
+  color: #72e4bc;
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.planner-result__freshness--stale { color: #f8dc7a; }
+
 .planner-result__coverage p {
   flex-basis: 100%;
   margin: 0;
   color: #d7c37e;
+  line-height: 1.45;
+}
+
+.planner-result__provenance {
+  display: grid;
+  gap: 0.25rem;
+  margin: -0.45rem 0 0.9rem;
+  color: var(--cc-muted);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
   line-height: 1.45;
 }
 
@@ -201,6 +220,7 @@
 .planner-result__error .planner-result__source { margin: 0 0 0.75rem; color: var(--cc-muted); }
 
 .retry-button {
+  min-height: 44px;
   padding: 0.5rem 0.75rem;
   border: 1px solid rgba(45, 212, 191, 0.45);
   border-radius: 9px;

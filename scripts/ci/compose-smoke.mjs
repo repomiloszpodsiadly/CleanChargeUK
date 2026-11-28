@@ -122,6 +122,64 @@ function assertDaily(snapshot, expectedRegionId, description) {
   }
 }
 
+function assertForecast(forecast, expectedRegionId, description) {
+  assert.equal(forecast.source, 'carbon-intensity-api', `${description} source differs`);
+  assert.equal(forecast.regionId, expectedRegionId, `${description} region differs`);
+  assert.equal(forecast.intervalMinutes, 30, `${description} must use half-hour slots`);
+  const asOf = Date.parse(forecast.asOf);
+  const from = Date.parse(forecast.from);
+  const to = Date.parse(forecast.to);
+  assert.ok(Number.isFinite(asOf) && Number.isFinite(from) && Number.isFinite(to),
+    `${description} timestamps must be valid`);
+  assert.ok(from >= asOf && to <= asOf + 48 * 60 * 60 * 1000,
+    `${description} must stay inside the rolling 48-hour horizon`);
+  const expectedSlots = from === asOf && to - from === 96 * 30 * 60 * 1000 ? 96 : 95;
+  assert.equal(forecast.slots.length, expectedSlots, `${description} slot count differs`);
+  assert.equal(forecast.generation.expectedSlots, expectedSlots, `${description} generation denominator differs`);
+  assert.equal(forecast.generation.validSlots, expectedSlots, `${description} generation coverage differs`);
+  assert.equal(forecast.intensity.expectedSlots, expectedSlots, `${description} intensity denominator differs`);
+  assert.equal(forecast.intensity.validSlots, expectedSlots, `${description} intensity coverage differs`);
+  for (const [index, slot] of forecast.slots.entries()) {
+    assert.equal(Date.parse(slot.from), from + index * 30 * 60 * 1000,
+      `${description} UTC axis is not contiguous at ${index}`);
+    assert.equal(Date.parse(slot.to) - Date.parse(slot.from), 30 * 60 * 1000,
+      `${description} slot duration differs at ${index}`);
+  }
+  const intensityValue = forecast.slots.find(slot => slot.carbonIntensity?.actual !== null)?.carbonIntensity;
+  assert.ok(intensityValue, `${description} has no actual intensity value`);
+  assert.equal(intensityValue.unit, 'gCO2/kWh', `${description} intensity unit differs`);
+  assert.notEqual(intensityValue.actual, intensityValue.forecast,
+    `${description} actual and forecast values were conflated`);
+}
+
+function assertRegionalBatch(batch, description) {
+  assert.equal(batch.source, 'carbon-intensity-api', `${description} source differs`);
+  assert.equal(batch.intervalMinutes, 30, `${description} must use half-hour slots`);
+  assert.ok([95, 96].includes(batch.timeline.length), `${description} timeline length differs`);
+  assert.equal(batch.regions.length, 14, `${description} must include all DNO regions`);
+  assert.deepEqual(batch.regions.map(region => region.regionId), Array.from({ length: 14 }, (_, i) => i + 1),
+    `${description} region IDs differ`);
+  for (const region of batch.regions.slice(0, 13)) {
+    assert.equal(region.slots.length, batch.timeline.length, `${description} region ${region.regionId} is misaligned`);
+    assert.equal(region.generation.validSlots, batch.timeline.length,
+      `${description} region ${region.regionId} generation is incomplete`);
+    assert.equal(region.intensity.validSlots, batch.timeline.length,
+      `${description} region ${region.regionId} intensity is incomplete`);
+  }
+  const partial = batch.regions[13];
+  assert.equal(partial.generation.status, 'PARTIAL', `${description} partial generation status differs`);
+  assert.equal(partial.intensity.status, 'PARTIAL', `${description} partial intensity status differs`);
+  assert.equal(partial.generation.validSlots, batch.timeline.length - 1,
+    `${description} partial generation count differs`);
+  assert.equal(partial.intensity.validSlots, batch.timeline.length - 1,
+    `${description} partial intensity count differs`);
+  assert.ok(partial.slots.some(slot => slot.cleanEnergyPercentage === null && slot.carbonIntensity === null),
+    `${description} must retain explicit gaps rather than inventing zeros`);
+  const intensityValue = batch.regions[0].slots.find(slot => slot.carbonIntensity?.actual !== null)?.carbonIntensity;
+  assert.ok(intensityValue && intensityValue.actual !== intensityValue.forecast,
+    `${description} actual and forecast intensity must remain distinct`);
+}
+
 const ports = new Set();
 while (ports.size < 3) ports.add(await freePort());
 const [postgresPort, backendPort, frontendPort] = [...ports];
@@ -167,6 +225,16 @@ try {
   const daily = await dailyResponse.json();
   assert.equal(dailyResponse.status, 200, 'Nginx API proxy did not return daily data');
   assertDaily(daily, null, 'Nginx national daily');
+  const forecastResponse = await fetch(`${frontendUrl}/api/v1/energy/forecast`);
+  const forecast = await forecastResponse.json();
+  assert.equal(forecastResponse.status, 200, 'Nginx API proxy did not return the forecast timeline');
+  assertForecast(forecast, null, 'Nginx national forecast');
+  const batchResponse = await fetch(`${frontendUrl}/api/v1/energy/regions/forecast`);
+  const batchBytes = Buffer.from(await batchResponse.arrayBuffer());
+  const regionalBatch = JSON.parse(batchBytes.toString('utf8'));
+  assert.equal(batchResponse.status, 200, 'Nginx API proxy did not return the regional forecast batch');
+  assert.ok(batchBytes.byteLength < 512 * 1024, 'Nginx regional batch exceeded the proxy response limit');
+  assertRegionalBatch(regionalBatch, 'Nginx regional forecast batch');
   const invalid = await fetch(`${frontendUrl}/api/v1/planner/optimal-window?hours=0`, {
     headers: { 'x-trace-id': 'compose-smoke-nginx-0001' },
   });
@@ -218,6 +286,20 @@ try {
   assertDaily(await pagesRegionResponse.json(), 6, 'Pages region 6 daily');
   assert.equal(forwardedPaths.at(-1), regionPath, 'Pages handler did not preserve the region query');
 
+  const pagesForecastPath = '/api/v1/energy/forecast?regionId=6';
+  const pagesForecastResponse = await callPagesHandler(pagesForecastPath, 'compose-pages-forecast-001');
+  assert.equal(pagesForecastResponse.status, 200, 'Pages handler could not reach a regional forecast');
+  assertForecast(await pagesForecastResponse.json(), 6, 'Pages regional forecast');
+  assert.equal(forwardedPaths.at(-1), pagesForecastPath, 'Pages handler did not preserve the forecast query');
+
+  const pagesBatchPath = '/api/v1/energy/regions/forecast';
+  const pagesBatchResponse = await callPagesHandler(pagesBatchPath, 'compose-pages-batch-0001');
+  const pagesBatchBytes = Buffer.from(await pagesBatchResponse.arrayBuffer());
+  assert.equal(pagesBatchResponse.status, 200, 'Pages handler could not reach the regional forecast batch');
+  assert.ok(pagesBatchBytes.byteLength < 512 * 1024, 'Pages regional batch exceeded the proxy response limit');
+  assertRegionalBatch(JSON.parse(pagesBatchBytes.toString('utf8')), 'Pages regional forecast batch');
+  assert.equal(forwardedPaths.at(-1), pagesBatchPath, 'Pages handler did not preserve the regional batch path');
+
   const plannerPath = '/api/v1/planner/optimal-window?hours=2&regionId=6';
   const plannerResponse = await callPagesHandler(plannerPath, 'compose-pages-planner-0001');
   const planner = await plannerResponse.json();
@@ -266,7 +348,7 @@ try {
   assert.ok(typeof pagesProblem.code === 'string' && !Object.hasOwn(pagesProblem, 'errorCode'),
     'Pages handler must preserve the canonical Problem Details code field');
 
-  console.log('Compose smoke passed: Nginx static/API checks, semantic London energy assertions, canonical errors, and Pages handler integration against Spring Boot.');
+  console.log('Compose smoke passed: Nginx and Pages forecast paths, regional batch and partial coverage, actual/forecast distinction, London energy assertions, canonical errors, and Spring Boot integration.');
 } catch (error) {
   await run([...compose, 'logs', '--no-color', '--tail', '120', 'backend', 'postgres', 'carbon-stub'], env).catch(() => {});
   throw error;

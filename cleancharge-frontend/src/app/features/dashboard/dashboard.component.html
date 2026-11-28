@@ -10,7 +10,8 @@
 
     <div class="region-control">
       <label for="energy-region">Grid region</label>
-      <select id="energy-region" [value]="selectedRegionId ?? 'national'" (change)="onRegionChange($event)">
+      <select id="energy-region" [value]="selectedRegionId ?? 'national'" [disabled]="regionsLoading"
+        (change)="onRegionChange($event)">
         <option value="national">Great Britain · National</option>
         @for (region of regions; track region.id) {
           <option [value]="region.id">{{ region.name }}</option>
@@ -38,7 +39,7 @@
       </div>
       @if (dailyData; as currentData) {
         <span class="source-stamp">
-          {{ currentData.source }} · {{ formatLondonInstant(currentData.asOf) }} London time
+          {{ currentData.source }} · Snapshot {{ formatLondonInstant(currentData.asOf) }} London time
         </span>
       }
     </div>
@@ -46,6 +47,12 @@
     @if (currentSnapshotExpired) {
       <p class="state-message state-message--partial" role="status">
         This half-hour has ended. The values below are the last available snapshot, not the current grid mix.
+      </p>
+    }
+
+    @if (dailyData?.freshness === 'STALE') {
+      <p class="state-message state-message--partial" role="status">
+        Showing the last successful energy snapshot. Its original fetch time is retained.
       </p>
     }
 
@@ -98,6 +105,23 @@
       </p>
     }
 
+    @if (dailyData; as provenanceData) {
+      <p class="daily-provenance">
+        Generation fetched
+        @if (provenanceData.generationProvenance; as generationSource) {
+          {{ formatLondonInstant(generationSource.fetchedAt) }} London time
+        } @else {
+          time unavailable
+        }
+        @if (provenanceData.intensityProvenance; as intensitySource) {
+          <span>· Carbon intensity fetched {{ formatLondonInstant(intensitySource.fetchedAt) }} London time</span>
+        }
+        @if (provenanceData.freshness === 'STALE') {
+          <span class="quality-inline quality-inline--stale">Stale snapshot</span>
+        }
+      </p>
+    }
+
     @if (dailyState.kind === 'connecting' || dailyState.kind === 'loading') {
       <p class="state-message" role="status">Connecting to the energy data provider…</p>
     }
@@ -127,12 +151,23 @@
     }
   </section>
 
-  <app-charging-planner
-    [hours]="selectedHours"
-    [state]="plannerState"
-    [regionName]="selectedRegionName"
-    [now]="now"
-    (hoursChange)="onHoursChange($event)"
-    (retry)="retryPlanner()">
-  </app-charging-planner>
+  <div class="analysis-grid">
+    <app-energy-forecast-chart
+      [state]="forecastState"
+      [plannerState]="plannerState"
+      [regionId]="selectedRegionId"
+      [hours]="selectedHours"
+      [regionName]="selectedRegionName"
+      [now]="now"
+      (retry)="retryForecast()">
+    </app-energy-forecast-chart>
+    <app-charging-planner
+      [hours]="selectedHours"
+      [state]="plannerState"
+      [regionName]="selectedRegionName"
+      [now]="now"
+      (hoursChange)="onHoursChange($event)"
+      (retry)="retryPlanner()">
+    </app-charging-planner>
+  </div>
 </section>

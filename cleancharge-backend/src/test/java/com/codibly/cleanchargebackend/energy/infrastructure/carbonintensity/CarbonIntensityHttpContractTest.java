@@ -4,8 +4,6 @@ import com.codibly.cleanchargebackend.energy.domain.FuelType;
 import com.codibly.cleanchargebackend.energy.domain.GenerationSlot;
 import com.codibly.cleanchargebackend.energy.domain.DailyEnergyMixCalculator;
 import com.codibly.cleanchargebackend.energy.domain.EnergyDataStatus;
-import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.GenerationApiResponse;
-import com.codibly.cleanchargebackend.energy.infrastructure.carbonintensity.dto.GenerationMixDto;
 import com.codibly.cleanchargebackend.geography.domain.CiRegion;
 import com.codibly.cleanchargebackend.planner.domain.ChargingWindow;
 import com.codibly.cleanchargebackend.planner.domain.OptimalChargingWindowCalculator;
@@ -39,6 +37,7 @@ class CarbonIntensityHttpContractTest {
 
     private static final String NATIONAL_URL = "http://carbon/generation/{from}/{to}";
     private static final String REGIONAL_URL = "http://carbon/regional/intensity/{from}/{to}/regionid/{regionid}";
+    private static final String NATIONAL_INTENSITY_URL = "http://carbon/intensity/{from}/{to}";
 
     @Test
     void deserializesTheNationalDocumentedJsonThroughRestTemplate() throws IOException {
@@ -104,6 +103,50 @@ class CarbonIntensityHttpContractTest {
                 java.time.OffsetDateTime.parse("2026-11-25T10:30:00Z"),
                 java.time.OffsetDateTime.parse("2026-11-25T11:00:00Z"));
         assertThat(slots.getFirst().fuelShare()).hasSize(9).containsEntry(FuelType.GAS, 34.3);
+        server.verify();
+    }
+
+    @Test
+    void deserializesRecordedNationalIntensityAndKeepsForecastAndActualSeparate() throws IOException {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        server.expect(request -> {
+                    assertThat(request.getMethod()).isEqualTo(HttpMethod.GET);
+                    assertThat(request.getURI().getPath()).isEqualTo("/intensity/2026-11-26T20:30Z/2026-11-26T21:00Z");
+                })
+                .andRespond(withSuccess(fixture("carbon-intensity/national-intensity-live-response.json"),
+                        MediaType.APPLICATION_JSON));
+
+        var slots = adapter(restTemplate).getNationalCarbonIntensity(
+                Instant.parse("2026-11-26T20:30:00Z"), Instant.parse("2026-11-26T21:00:00Z"));
+
+        assertThat(slots).hasSize(1);
+        assertThat(slots.getFirst().forecast()).isEqualByComparingTo("150");
+        assertThat(slots.getFirst().actual()).isEqualByComparingTo("176");
+        server.verify();
+    }
+
+    @Test
+    void deserializesRegionalIntensityFromTheObservedSingleRegionObjectEnvelope() throws IOException {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        server.expect(request -> {
+                    assertThat(request.getMethod()).isEqualTo(HttpMethod.GET);
+                    assertThat(request.getURI().getPath()).isEqualTo(
+                            "/regional/intensity/2026-11-25T10:00Z/2026-11-25T11:30Z/regionid/6");
+                })
+                .andRespond(withSuccess(fixture("carbon-intensity/regional-id-6-live-response.json"),
+                        MediaType.APPLICATION_JSON));
+
+        var slots = adapter(restTemplate).getCiRegionCarbonIntensity(6,
+                Instant.parse("2026-11-25T10:00:00Z"), Instant.parse("2026-11-25T11:30:00Z"));
+
+        assertThat(slots).hasSize(3);
+        assertThat(slots.getFirst().forecast()).isEqualByComparingTo("135");
+        assertThat(slots).extracting(slot -> slot.from()).containsExactly(
+                Instant.parse("2026-11-25T10:00:00Z"),
+                Instant.parse("2026-11-25T10:30:00Z"),
+                Instant.parse("2026-11-25T11:00:00Z"));
         server.verify();
     }
 
@@ -203,7 +246,7 @@ class CarbonIntensityHttpContractTest {
     }
 
     @Test
-    void preservesNullPercentagesAtTheHttpBoundary() throws IOException {
+    void rejectsNullFuelPercentagesThroughTheRealAdapterAtTheHttpBoundary() throws IOException {
         RestTemplate restTemplate = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
         String fixture = fixture("carbon-intensity/national-generation-doc-example.json")
@@ -211,14 +254,10 @@ class CarbonIntensityHttpContractTest {
         server.expect(request -> assertThat(request.getMethod()).isEqualTo(HttpMethod.GET))
                 .andRespond(withSuccess(fixture, MediaType.APPLICATION_JSON));
 
-        GenerationApiResponse response = restTemplate.getForObject(NATIONAL_URL, GenerationApiResponse.class,
-                "2018-01-20T12:00Z", "2018-01-20T12:30Z");
-
-        assertThat(response).isNotNull();
-        GenerationMixDto gas = response.data().getFirst().generationmix().stream()
-                .filter(mix -> mix.fuel().equals("gas"))
-                .findFirst().orElseThrow();
-        assertThat(gas.perc()).isNull();
+        assertThatThrownBy(() -> adapter(restTemplate).getNationalGeneration(
+                Instant.parse("2018-01-20T12:00:00Z"), Instant.parse("2018-01-20T12:30:00Z")))
+                .isInstanceOf(DependencyUnavailableException.class)
+                .hasMessage("Carbon Intensity returned no valid generation intervals");
         server.verify();
     }
 

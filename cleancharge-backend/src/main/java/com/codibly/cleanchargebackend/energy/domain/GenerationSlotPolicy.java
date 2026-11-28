@@ -26,12 +26,8 @@ public final class GenerationSlotPolicy {
 
     public static void validate(GenerationSlot slot) {
         Objects.requireNonNull(slot, "slot");
-        Instant start = slot.from().toInstant();
-        Instant end = slot.to().toInstant();
-        if (!Duration.between(start, end).equals(SLOT_DURATION)
-                || start.getNano() != 0 || end.getNano() != 0
-                || Math.floorMod(start.getEpochSecond(), SLOT_DURATION.toSeconds()) != 0
-                || !slot.hasCompleteFuelMix()) {
+        validateInterval(slot.from().toInstant(), slot.to().toInstant());
+        if (!slot.hasCompleteFuelMix()) {
             throw new IllegalArgumentException("Generation slot must be an aligned complete half-hour mix");
         }
 
@@ -45,6 +41,16 @@ public final class GenerationSlotPolicy {
         }
         if (slot.cleanEnergyShare().compareTo(MIX_TOTAL) > 0) {
             throw new IllegalArgumentException("Clean energy share must not exceed 100 percent");
+        }
+    }
+
+    public static void validateInterval(Instant from, Instant to) {
+        Objects.requireNonNull(from, "from");
+        Objects.requireNonNull(to, "to");
+        if (!Duration.between(from, to).equals(SLOT_DURATION)
+                || from.getNano() != 0 || to.getNano() != 0
+                || Math.floorMod(from.getEpochSecond(), SLOT_DURATION.toSeconds()) != 0) {
+            throw new IllegalArgumentException("Energy interval must be an aligned complete half-hour slot");
         }
     }
 

@@ -9,6 +9,7 @@
   --cc-primary: #10b981;
   --cc-accent: #2dd4bf;
   --cc-info: #38bdf8;
+  --cc-violet: #a78bfa;
   --cc-warning: #facc15;
   --cc-danger: #fb7185;
   --cc-fuel-wind: #2dd4bf;
@@ -48,6 +49,16 @@ select {
 }
 
 :focus-visible {
+  outline: 3px solid var(--cc-info);
+  outline-offset: 3px;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
   outline: 3px solid var(--cc-info);
   outline-offset: 3px;
 }

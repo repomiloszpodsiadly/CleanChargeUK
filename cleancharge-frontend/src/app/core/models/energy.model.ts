@@ -1,5 +1,27 @@
 export type EnergyDataStatus = 'COMPLETE' | 'PARTIAL' | 'UNAVAILABLE';
 export type WindowStatus = 'AVAILABLE' | 'NO_WINDOW';
+export type ForecastFreshness = 'FRESH' | 'STALE';
+
+export interface MetricProvenance {
+  fetchedAt: string;
+  publishedAt: string | null;
+}
+
+export interface ForecastMetricMetadata {
+  expectedSlots: number;
+  validSlots: number;
+  coveragePercentage: number;
+  status: EnergyDataStatus;
+  fetchedAt: string | null;
+  publishedAt: string | null;
+  freshness: ForecastFreshness | null;
+}
+
+export interface CarbonIntensityValue {
+  forecast: number | null;
+  actual: number | null;
+  unit: 'gCO2/kWh';
+}
 
 export interface EnergyRegion {
   id: number;
@@ -29,6 +51,9 @@ export interface DailyEnergyResponse {
   currentMix: FuelShare[];
   currentCleanEnergyPercentage: number | null;
   days: DailyEnergyMixDay[];
+  freshness: ForecastFreshness | null;
+  generationProvenance: MetricProvenance | null;
+  intensityProvenance: MetricProvenance | null;
 }
 
 export interface OptimalWindowResponse {
@@ -45,6 +70,50 @@ export interface OptimalWindowResponse {
   validSlots: number;
   coveragePercentage: number;
   coverageStatus: EnergyDataStatus;
+  freshness: ForecastFreshness | null;
+  generationProvenance: MetricProvenance | null;
+  intensityProvenance: MetricProvenance | null;
+}
+
+export interface EnergyForecastSlot {
+  from: string;
+  to: string;
+  cleanEnergyPercentage: number | null;
+  carbonIntensity: CarbonIntensityValue | null;
+}
+
+export interface EnergyForecastResponse {
+  regionId: number | null;
+  source: string;
+  asOf: string;
+  from: string;
+  to: string;
+  intervalMinutes: 30;
+  generation: ForecastMetricMetadata;
+  intensity: ForecastMetricMetadata;
+  slots: EnergyForecastSlot[];
+}
+
+export interface EnergyForecastValues {
+  cleanEnergyPercentage: number | null;
+  carbonIntensity: CarbonIntensityValue | null;
+}
+
+export interface RegionalEnergyForecast {
+  regionId: number;
+  generation: ForecastMetricMetadata;
+  intensity: ForecastMetricMetadata;
+  slots: EnergyForecastValues[];
+}
+
+export interface RegionalEnergyForecastBatch {
+  source: string;
+  asOf: string;
+  from: string;
+  to: string;
+  intervalMinutes: 30;
+  timeline: string[];
+  regions: RegionalEnergyForecast[];
 }
 
 export type ResourceState<T> =
