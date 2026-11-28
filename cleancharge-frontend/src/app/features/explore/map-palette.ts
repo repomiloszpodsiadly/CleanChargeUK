@@ -58,3 +58,26 @@ export function mapColorExpression(metric: EnergyMapMetric): ExpressionSpecifica
     NO_DATA_COLOR,
   ] as unknown as ExpressionSpecification;
 }
+
+function opacityAt(selected: number, hovered: number, normal: number, missing: number): unknown[] {
+  return [
+    'case',
+    ['boolean', ['feature-state', 'available'], false],
+    [
+      'case',
+      ['boolean', ['feature-state', 'selected'], false], selected,
+      ['boolean', ['feature-state', 'hovered'], false], hovered,
+      normal,
+    ],
+    missing,
+  ];
+}
+
+export function mapFillOpacityExpression(): ExpressionSpecification {
+  return [
+    'interpolate', ['linear'], ['zoom'],
+    3.5, opacityAt(0.68, 0.64, 0.54, 0.28),
+    7, opacityAt(0.58, 0.54, 0.42, 0.22),
+    12, opacityAt(0.44, 0.4, 0.24, 0.12),
+  ] as unknown as ExpressionSpecification;
+}

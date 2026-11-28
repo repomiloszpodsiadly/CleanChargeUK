@@ -1,4 +1,4 @@
-import { ChangeDetectorRef, Component, DestroyRef, OnInit, inject } from '@angular/core';
+import { afterNextRender, ChangeDetectorRef, Component, DestroyRef, Injector, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute } from '@angular/router';
 import {
@@ -62,6 +62,7 @@ interface PlannerRequest {
 export class DashboardComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly changeDetectorRef = inject(ChangeDetectorRef);
+  private readonly injector = inject(Injector);
   private readonly regionSelection = new BehaviorSubject<number | null>(null);
   private readonly retryDailyRequest = new Subject<void>();
   private readonly retryForecastRequest = new Subject<void>();
@@ -88,6 +89,7 @@ export class DashboardComponent implements OnInit {
       this.selectedRegionId = requestedRegionId;
       this.plannerSelection = { ...this.plannerSelection, regionId: requestedRegionId };
       this.regionSelection.next(requestedRegionId);
+      this.focusPlannerAfterRender();
     }
     this.loadRegions();
     this.loadDailyMix();
@@ -212,16 +214,7 @@ export class DashboardComponent implements OnInit {
   planInRegion(regionId: number): void {
     if (!DNO_REGION_BY_ID.has(regionId)) return;
     this.selectRegion(regionId);
-    setTimeout(() => {
-      if (typeof document === 'undefined') return;
-      const planner = document.getElementById('planner-panel');
-      planner?.scrollIntoView({
-        behavior: typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-          ? 'auto' : 'smooth',
-        block: 'center',
-      });
-      planner?.focus({ preventScroll: true });
-    }, 0);
+    this.focusPlannerAfterRender();
   }
 
   formatLondonInstant(value: string): string {
@@ -330,6 +323,18 @@ export class DashboardComponent implements OnInit {
     this.now = Date.now();
     this.changeDetectorRef.markForCheck();
     this.scheduleNextClockRefresh();
+  }
+
+  private focusPlannerAfterRender(): void {
+    afterNextRender(() => {
+      if (typeof document === 'undefined') return;
+      const planner = document.getElementById('planner-panel');
+      if (planner === null) return;
+      const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      planner.scrollIntoView?.({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+      planner.focus({ preventScroll: true });
+    }, { injector: this.injector });
   }
 
   private scheduleNextClockRefresh(): void {

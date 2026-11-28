@@ -39,6 +39,20 @@ With Python, `pyproj==3.8.0`, and `shapely==2.2.0` installed, download the sourc
 python scripts/geo/prepare_dno_regions.py source.geojson cleancharge-frontend/public/maps/dno-regions.geojson
 ```
 
-The script rejects a changed CRS, unexpected source area/ID, invalid geometry, out-of-range coordinates, duplicate or missing API region IDs, or a failed known-city interior check. It verifies London (13), Manchester (3), Cardiff (7), Edinburgh (2), Birmingham (8), and Leeds (5). The result contains exactly 14 stable numeric feature IDs and `properties.regionId` values from 1 to 14. Northern Ireland and national aggregate IDs 15-17 are not features.
+The script rejects a changed CRS, unexpected source area/ID, invalid geometry, out-of-range coordinates, duplicate or missing API region IDs, or any catalogue locality that is not strictly inside exactly its declared DNO polygon. It also checks that all 14 DNO regions have at least two locality choices. The result contains exactly 14 stable numeric feature IDs and `properties.regionId` values from 1 to 14. Northern Ireland and national aggregate IDs 15-17 are not features.
 
 The map names NESO as the boundary data source; this is separate from the Carbon Intensity API attribution in the app footer. The basemap separately credits OpenFreeMap, OpenMapTiles and OpenStreetMap.
+
+## Locality catalogue and point-in-polygon check
+
+`dno-city-catalog.json` in the frontend source is the single catalogue used by the map search and the offline validators. Its 44 approximate city-centre/locality coordinates were seeded from the CCUK-004 R1 review package and are checked against this committed 2024 GeoJSON; they are not address lookups, service-boundary evidence, charger locations, or a claim that the search covers every settlement.
+
+Run the dependency-free check from the repository root:
+
+```sh
+python scripts/geo/validate_dno_city_catalog.py
+```
+
+It validates every locality against exactly one matching Polygon or MultiPolygon, respects polygon holes, confirms at least two localities for each API DNO ID 1-14, checks the existing 14 label points, and confirms Belfast matches no GB feature. It also asserts Liverpool=6, York=4, Coventry=9 and Oxford=12. When regenerating the geometry from the source dataset, `prepare_dno_regions.py` reads the same catalogue and performs Shapely containment checks before writing output.
+
+The region 6 API/catalogue name remains `North Wales`; the map displays its licence-area coverage name, `North Wales, Merseyside and Cheshire`, where there is room. This reflects the NESO DNO coverage and is not a political-boundary claim.

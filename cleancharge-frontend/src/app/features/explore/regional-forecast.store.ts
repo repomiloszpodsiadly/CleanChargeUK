@@ -5,6 +5,7 @@ import { RegionalEnergyForecastBatch } from '../../core/models/energy.model';
 import { EnergyApiService } from '../../core/services/energy-api.service';
 import { FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
 import { DNO_REGION_BY_ID } from './dno-region-catalog';
+import { DNO_CITY_BY_KEY } from './dno-city-catalog';
 import { EnergyMapMetric } from './map-palette';
 import { RegionalForecastValidationError, ValidatedRegionalBatch, validateRegionalForecastBatch } from './regional-forecast';
 
@@ -12,6 +13,7 @@ export interface RegionalMapSelection {
   regionId: number;
   metric: EnergyMapMetric;
   slotTimestamp: string | null;
+  cityKey: string | null;
 }
 
 export type RegionalForecastState =
@@ -29,6 +31,7 @@ export class RegionalForecastStore {
     regionId: 13,
     metric: 'clean',
     slotTimestamp: null,
+    cityKey: null,
   });
   private inFlight$: Observable<RegionalForecastState> | null = null;
   private inFlightId = 0;
@@ -86,8 +89,16 @@ export class RegionalForecastStore {
   }
 
   selectRegion(regionId: number): void {
-    if (!DNO_REGION_BY_ID.has(regionId) || regionId === this.selection.regionId) return;
-    this.selectionSubject.next({ ...this.selection, regionId });
+    if (!DNO_REGION_BY_ID.has(regionId)) return;
+    if (regionId === this.selection.regionId && this.selection.cityKey === null) return;
+    this.selectionSubject.next({ ...this.selection, regionId, cityKey: null });
+  }
+
+  selectCity(regionId: number, cityKey: string): void {
+    const city = DNO_CITY_BY_KEY.get(cityKey);
+    if (city === undefined || city.regionId !== regionId || !DNO_REGION_BY_ID.has(regionId)) return;
+    if (this.selection.regionId === regionId && this.selection.cityKey === cityKey) return;
+    this.selectionSubject.next({ ...this.selection, regionId, cityKey });
   }
 
   selectMetric(metric: EnergyMapMetric): void {

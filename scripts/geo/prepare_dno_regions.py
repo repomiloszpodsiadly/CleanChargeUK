@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import Counter
 from pathlib import Path
 
 from pyproj import Transformer
@@ -31,14 +32,9 @@ REGIONS = {
     "London": (13, "London", 12),
     "South East England": (14, "South East England", 19),
 }
-KNOWN_CITIES = {
-    "London": (-0.1276, 51.5072, 13),
-    "Manchester": (-2.2426, 53.4808, 3),
-    "Cardiff": (-3.1791, 51.4816, 7),
-    "Edinburgh": (-3.1883, 55.9533, 2),
-    "Birmingham": (-1.8904, 52.4862, 8),
-    "Leeds": (-1.5491, 53.8008, 5),
-}
+CITY_CATALOG = Path(__file__).resolve().parents[2] / (
+    "cleancharge-frontend/src/app/features/explore/dno-city-catalog.json"
+)
 COORDINATE_PRECISION = 6
 MAX_ROUND_TRIP_UNION_DIFFERENCE_M2 = 250_000
 
@@ -121,11 +117,34 @@ def main() -> None:
     if seen != set(range(1, 15)):
         raise ValueError(f"Expected API region IDs 1-14 exactly; found {sorted(seen)}")
 
-    for city, (longitude, latitude, expected_region_id) in KNOWN_CITIES.items():
+    locality_catalog = json.loads(CITY_CATALOG.read_text(encoding="utf-8"))
+    locality_counts: Counter[int] = Counter()
+    locality_keys: set[str] = set()
+    for locality in locality_catalog:
+        key = locality.get("key")
+        city = locality.get("name")
+        longitude = locality.get("longitude")
+        latitude = locality.get("latitude")
+        expected_region_id = locality.get("regionId")
+        if not isinstance(key, str) or not key.strip() or key in locality_keys:
+            raise ValueError(f"Locality key is missing or duplicated: {key!r}")
+        if expected_region_id not in geometries_by_id:
+            raise ValueError(f"{city} declares unsupported API region ID {expected_region_id!r}")
+        if not isinstance(longitude, (int, float)) or not isinstance(latitude, (int, float)):
+            raise ValueError(f"{city} must have numeric longitude and latitude")
         matches = [region_id for region_id, geometry in geometries_by_id.items()
                    if geometry.contains(Point(longitude, latitude))]
         if matches != [expected_region_id]:
             raise ValueError(f"{city} expected region {expected_region_id}, found {matches}")
+        locality_keys.add(key)
+        locality_counts[expected_region_id] += 1
+
+    if len(locality_catalog) < 40 or len(locality_catalog) > 45:
+        raise ValueError(f"Expected 40-45 verified localities, found {len(locality_catalog)}")
+    if any(locality_counts[region_id] < 2 for region_id in range(1, 15)):
+        raise ValueError(f"Every DNO region needs at least two localities: {dict(locality_counts)}")
+    if any(city.get("name", "").casefold() == "belfast" for city in locality_catalog):
+        raise ValueError("Belfast must not be included in the Great Britain locality catalogue")
 
     inverse_transformer = Transformer.from_crs(TARGET_CRS, SOURCE_CRS, always_xy=True)
     round_trip_geometries = {
@@ -159,7 +178,9 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, separators=(",", ":"), ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"Wrote {len(output_features)} valid DNO polygons to {args.output} ({args.output.stat().st_size} bytes)")
-    print("Verified API region IDs 1-14 and interior points: " + ", ".join(KNOWN_CITIES))
+    print(f"Verified {len(locality_catalog)} locality points; per-region counts: " + ", ".join(
+        f"{region_id}: {locality_counts[region_id]}" for region_id in range(1, 15)
+    ))
     print(
         f"Round-trip union difference: {union_difference_m2:.1f} m²; "
         f"source/output pairwise overlap: {source_overlap_m2:.1f}/{round_trip_overlap_m2:.1f} m²"

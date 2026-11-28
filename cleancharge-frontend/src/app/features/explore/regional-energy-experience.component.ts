@@ -16,11 +16,14 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import type { Feature, FeatureCollection, Point } from 'geojson';
 import type { Map as MapLibreMap, MapMouseEvent, Popup } from 'maplibre-gl';
 
-import { EnergyMapMetric, MAP_PALETTES, colorForMetricValue } from './map-palette';
-import { DNO_REGIONS } from './dno-region-catalog';
+import { EnergyMapMetric, MAP_PALETTES, NO_DATA_COLOR, colorForMetricValue, mapColorExpression, mapFillOpacityExpression } from './map-palette';
+import { DNO_REGIONS, displayNameForRegion } from './dno-region-catalog';
+import { DNO_CITIES, DNO_CITY_BY_KEY, DnoCity } from './dno-city-catalog';
 import { RegionalForecastState, RegionalForecastStore } from './regional-forecast.store';
 import { ValidatedRegionalBatch, ValidatedRegionalForecast } from './regional-forecast';
-import { formatLondonInstant } from '../../shared/london-time';
+import { formatLondonInstant, parseLondonInstant } from '../../shared/london-time';
+import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
+import { assessRegionalMetricAge, RegionalMetricFreshness } from './regional-metric-freshness';
 
 interface GeometryFeature extends Feature {
   id: number;
@@ -36,16 +39,26 @@ interface GeometryCollection extends FeatureCollection {
   features: GeometryFeature[];
 }
 
+interface MapSearchResult {
+  key: string;
+  kind: 'city' | 'region';
+  label: string;
+  context: string;
+  regionId: number;
+  city?: DnoCity;
+}
+
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/fiord';
 const GEOMETRY_URL = '/maps/dno-regions.geojson';
 const MAP_WORKER_URL = '/assets/maplibre-gl-worker.mjs';
 const PLAY_INTERVAL_MS = 850;
-const LOCAL_STALE_AFTER_MS = 5 * 60 * 1000;
 const FILL_SOURCE_ID = 'cleancharge-dno-regions';
 const LABEL_SOURCE_ID = 'cleancharge-dno-labels';
+const CITY_SOURCE_ID = 'cleancharge-selected-city';
 const FILL_LAYER_ID = 'cleancharge-dno-fill';
 const OUTLINE_LAYER_ID = 'cleancharge-dno-outline';
 const LABEL_LAYER_ID = 'cleancharge-dno-labels';
+const CITY_LAYER_ID = 'cleancharge-selected-city';
 
 @Component({
   selector: 'app-regional-energy-experience',
@@ -57,6 +70,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   @Input() expanded = false;
   @Output() planInRegion = new EventEmitter<number>();
   @ViewChild('mapContainer', { static: true }) private mapContainer!: ElementRef<HTMLDivElement>;
+  @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
 
   private readonly store = inject(RegionalForecastStore);
   private readonly destroyRef = inject(DestroyRef);
@@ -70,9 +84,12 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   private clockTimer: ReturnType<typeof setTimeout> | null = null;
   private styleTimeout: ReturnType<typeof setTimeout> | null = null;
   private staleTimeout: ReturnType<typeof setTimeout> | null = null;
+  private mapInitialization: Promise<void> | null = null;
+  private mapGeneration = 0;
+  private motionMediaQuery: MediaQueryList | null = null;
   private destroyed = false;
   private layersInstalled = false;
-  private hasFitGeometry = false;
+  private hasInitialFit = false;
   private styleReady = false;
   private hoveredFeatureId: number | null = null;
   private reducedMotion = false;
@@ -85,16 +102,21 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   geometryLoading = true;
   geometryError: string | null = null;
   isPlaying = false;
-  snapshotIsLocallyStale = false;
+  searchQuery = '';
+  selectedCityKey: string | null = null;
   reducedMotionNotice = false;
   now = Date.now();
 
   readonly regions = DNO_REGIONS;
+  readonly cities = DNO_CITIES;
   readonly palettes = MAP_PALETTES;
 
   ngAfterViewInit(): void {
-    this.reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.motionMediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.reducedMotion = this.motionMediaQuery.matches;
+      this.motionMediaQuery.addEventListener('change', this.handleReducedMotionChange);
+    }
     this.store.state$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((state) => {
@@ -110,7 +132,9 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       .subscribe((selection) => {
         this.selectedRegionId = selection.regionId;
         this.metric = selection.metric;
+        this.selectedCityKey = selection.cityKey;
         this.updateTimeIndex();
+        this.refreshSnapshotAge();
         this.refreshLocalClock();
         this.dismissPopup();
         this.updateMapValues();
@@ -133,11 +157,11 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     this.clearAgeTimer();
     if (this.styleTimeout !== null) clearTimeout(this.styleTimeout);
     this.resizeObserver?.disconnect();
+    this.motionMediaQuery?.removeEventListener('change', this.handleReducedMotionChange);
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     if (typeof window !== 'undefined') window.removeEventListener('pagehide', this.handlePageHide);
     this.dismissPopup();
-    this.map?.remove();
-    this.map = null;
+    this.destroyMap();
   }
 
   get data(): ValidatedRegionalBatch | null {
@@ -153,7 +177,41 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   get selectedRegionName(): string {
-    return this.regions.find((region) => region.id === this.selectedRegionId)?.name ?? 'Selected region';
+    return displayNameForRegion(this.selectedRegionId);
+  }
+
+  get selectedCity(): DnoCity | null {
+    return this.selectedCityKey === null ? null : DNO_CITY_BY_KEY.get(this.selectedCityKey) ?? null;
+  }
+
+  get selectedRegionCities(): readonly DnoCity[] {
+    return DNO_CITIES.filter((city) => city.regionId === this.selectedRegionId);
+  }
+
+  get searchResults(): MapSearchResult[] {
+    const query = normalizeSearchText(this.searchQuery);
+    if (query.length === 0) return [];
+    const cities: MapSearchResult[] = DNO_CITIES
+      .filter((city) => [city.name, ...(city.aliases ?? [])].some((term) => normalizeSearchText(term).includes(query)))
+      .map((city) => ({
+        key: `city:${city.key}`,
+        kind: 'city',
+        label: city.name,
+        context: `DNO ${city.regionId} · ${displayNameForRegion(city.regionId)}`,
+        regionId: city.regionId,
+        city,
+      }));
+    const regions: MapSearchResult[] = this.regions
+      .filter((region) => [region.name, region.shortName, displayNameForRegion(region.id)]
+        .some((term) => normalizeSearchText(term).includes(query)))
+      .map((region) => ({
+        key: `region:${region.id}`,
+        kind: 'region',
+        label: displayNameForRegion(region.id),
+        context: `DNO region ${region.id}`,
+        regionId: region.id,
+      }));
+    return [...cities, ...regions].slice(0, 12);
   }
 
   get selectedRegionData(): ValidatedRegionalForecast | null {
@@ -165,8 +223,31 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   get currentMetricValue(): number | null {
-    if (this.metric === 'clean') return this.selectedSlot?.cleanEnergyPercentage ?? null;
-    return this.selectedSlot?.carbonIntensity?.forecast ?? null;
+    return this.visibleMetricValue(this.selectedRegionId, this.rawMetricValue(this.selectedSlot));
+  }
+
+  get expiredMetricValue(): number | null {
+    if (this.metricAge(this.selectedRegionId).status !== 'expired') return null;
+    return this.validMetricValue(this.rawMetricValue(this.selectedSlot));
+  }
+
+  get selectedMetricAgeStatus(): RegionalMetricFreshness {
+    return this.metricAge(this.selectedRegionId).status;
+  }
+
+  get selectedMetricAgeLabel(): string {
+    const age = this.metricAge(this.selectedRegionId);
+    if (age.status === 'unknown') return 'Upstream fetch time unavailable; map values are neutral.';
+    if (age.status === 'unavailable') return 'The source marked this metric unavailable.';
+    if (age.status === 'expired') return 'Snapshot expired; numeric history is shown separately and the map is neutral.';
+    if (age.status === 'refresh') return 'Refresh recommended; upstream data may be stale.';
+    return 'Upstream metric snapshot is within its five-minute freshness window.';
+  }
+
+  get expiredMetricValueLabel(): string | null {
+    const value = this.expiredMetricValue;
+    if (value === null) return null;
+    return this.metric === 'clean' ? `${value.toFixed(1)}%` : `${value.toFixed(value % 1 === 0 ? 0 : 1)} gCO2/kWh`;
   }
 
   get currentMetricLabel(): string {
@@ -175,7 +256,12 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   get currentMetricValueLabel(): string {
     const value = this.currentMetricValue;
-    if (value === null) return 'No data for this half-hour';
+    if (value === null) {
+      if (this.selectedMetricAgeStatus === 'expired') return 'No current data';
+      if (this.selectedMetricAgeStatus === 'unknown') return 'Data age unavailable';
+      if (this.selectedMetricAgeStatus === 'unavailable') return 'Metric unavailable';
+      return 'No data for this half-hour';
+    }
     return this.metric === 'clean'
       ? `${value.toFixed(1)}%`
       : `${value.toFixed(value % 1 === 0 ? 0 : 1)} gCO2/kWh`;
@@ -186,7 +272,13 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   get selectedIntensityActual(): number | null {
-    return this.selectedSlot?.carbonIntensity?.actual ?? null;
+    if (!this.metricAge(this.selectedRegionId, 'intensity').usable) return null;
+    return this.validMetricValue(this.selectedSlot?.carbonIntensity?.actual ?? null, 'intensity');
+  }
+
+  get selectedIntensityForecast(): number | null {
+    if (!this.metricAge(this.selectedRegionId, 'intensity').usable) return null;
+    return this.validMetricValue(this.selectedSlot?.carbonIntensity?.forecast ?? null, 'intensity');
   }
 
   get sourceLabel(): string {
@@ -212,29 +304,71 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     return epoch !== undefined && epoch + 30 * 60 * 1000 <= this.now;
   }
 
-  get isStale(): boolean {
-    return this.snapshotIsLocallyStale || this.selectedRegionMetadata?.freshness === 'STALE';
+  get forecastTimelineHasEnded(): boolean {
+    const lastEpoch = this.data?.epochs.at(-1);
+    return lastEpoch !== undefined && lastEpoch + 30 * 60 * 1000 <= this.now;
   }
 
-  get regionValues(): { id: number; name: string; value: number | null; color: string; display: string }[] {
+  get isStale(): boolean {
+    return this.regions.some((region) => {
+      const status = this.metricAge(region.id).status;
+      return status === 'refresh' || status === 'expired';
+    });
+  }
+
+  get regionValues(): {
+    id: number; name: string; value: number | null; color: string; display: string; ageStatus: RegionalMetricFreshness;
+  }[] {
     return this.regions.map((region) => {
       const row = this.data?.regions.get(region.id);
       const slot = row?.slots[this.slotIndex];
-      const value = this.metric === 'clean' ? slot?.cleanEnergyPercentage ?? null : slot?.carbonIntensity?.forecast ?? null;
+      const rawValue = this.rawMetricValue(slot);
+      const ageStatus = this.metricAge(region.id).status;
+      const value = this.visibleMetricValue(region.id, rawValue);
       return {
         id: region.id,
-        name: region.name,
+        name: displayNameForRegion(region.id),
         value,
         color: colorForMetricValue(this.metric, value),
-        display: value === null ? 'No data' : this.metric === 'clean'
-          ? `${value.toFixed(0)}%` : `${value.toFixed(0)} gCO2/kWh`,
+        display: this.formatRegionValue(value, ageStatus),
+        ageStatus,
       };
     });
   }
 
-  selectRegion(regionId: number): void {
+  selectRegion(regionId: number, navigate = true): void {
+    if (!this.regions.some((region) => region.id === regionId)) return;
+    this.stopPlayback();
+    const hadSelectedCity = this.selectedCityKey !== null;
     this.store.selectRegion(regionId);
+    if (hadSelectedCity) this.updateMapValues();
     this.setFeatureStates();
+    if (navigate) this.fitMapToRegion(regionId, this.reducedMotion ? 0 : 550);
+  }
+
+  selectCity(cityKey: string): void {
+    const city = DNO_CITY_BY_KEY.get(cityKey);
+    if (city === undefined) return;
+    this.stopPlayback();
+    this.dismissPopup();
+    this.store.selectCity(city.regionId, city.key);
+    this.moveToCity(city);
+    this.changeDetector.markForCheck();
+  }
+
+  selectSearchResult(result: MapSearchResult): void {
+    this.searchQuery = '';
+    if (result.kind === 'city' && result.city) this.selectCity(result.city.key);
+    else this.selectRegion(result.regionId);
+  }
+
+  clearSearch(): void {
+    this.searchQuery = '';
+    this.searchInput?.nativeElement.focus();
+  }
+
+  onSearchInput(event: Event): void {
+    this.searchQuery = (event.target as HTMLInputElement).value;
   }
 
   selectMetric(metric: EnergyMapMetric): void {
@@ -307,17 +441,42 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   private readonly handleVisibilityChange = (): void => {
-    if (document.visibilityState !== 'visible') this.stopPlayback();
-    else this.refreshLocalClock();
+    if (document.visibilityState !== 'visible') {
+      this.stopPlayback();
+      this.clearClockTimer();
+      this.clearAgeTimer();
+    } else {
+      this.refreshLocalClock();
+      this.refreshSnapshotAge();
+    }
+  };
+
+  private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
+    this.reducedMotion = event.matches;
+    if (this.reducedMotion) this.stopPlayback();
+    this.changeDetector.markForCheck();
   };
 
   private readonly handlePageHide = (): void => this.stopPlayback();
 
-  private async createMap(): Promise<void> {
-    if (this.destroyed || this.map !== null) return;
+  private createMap(): Promise<void> {
+    if (this.destroyed || this.map !== null) return Promise.resolve();
+    if (this.mapInitialization !== null) return this.mapInitialization;
+    const generation = this.mapGeneration;
+    const initialization = this.createMapInstance(generation);
+    const tracked = initialization.finally(() => {
+      if (this.mapGeneration === generation && this.mapInitialization === tracked) {
+        this.mapInitialization = null;
+      }
+    });
+    this.mapInitialization = tracked;
+    return tracked;
+  }
+
+  private async createMapInstance(generation: number): Promise<void> {
     try {
       const maplibre = await import('maplibre-gl');
-      if (this.destroyed) return;
+      if (this.destroyed || generation !== this.mapGeneration) return;
       this.maplibre = maplibre;
       maplibre.setWorkerUrl(MAP_WORKER_URL);
       const map = new maplibre.Map({
@@ -339,13 +498,24 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
         customAttribution: '© OpenFreeMap · © OpenMapTiles · © OpenStreetMap',
       }), 'bottom-right');
       map.on('load', () => {
+        if (this.map !== map || generation !== this.mapGeneration) return;
         this.styleReady = true;
         this.mapError = null;
         if (this.styleTimeout !== null) clearTimeout(this.styleTimeout);
         this.installGeometryLayers();
         this.changeDetector.markForCheck();
       });
-      map.on('error', () => {
+      map.on('error', (event) => {
+        if (this.map !== map || generation !== this.mapGeneration) return;
+        const message = event.error instanceof Error ? event.error.message : String(event.error ?? '');
+        if (message.includes(FILL_LAYER_ID) || message.includes(OUTLINE_LAYER_ID)
+            || message.includes(LABEL_LAYER_ID) || message.includes(CITY_LAYER_ID)) {
+          this.layersInstalled = false;
+          this.removeGeometryArtifacts();
+          this.geometryError = 'The map renderer rejected a DNO display layer. Region selection remains available below.';
+          this.changeDetector.markForCheck();
+          return;
+        }
         if (this.styleReady) {
           if (this.mapError === null) {
             this.mapError = 'Some basemap tiles could not be loaded. Region data and the accessible list remain available.';
@@ -360,18 +530,18 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
           }, 12_000);
         }
       });
-      map.on('click', (event) => this.handleMapClick(event));
-      map.on('mousemove', (event) => this.handleMapHover(event));
-      map.on('mouseout', () => this.clearMapHover());
-      map.on('zoomend', () => map.resize());
+      map.on('click', (event) => { if (this.map === map) this.handleMapClick(event); });
+      map.on('mousemove', (event) => { if (this.map === map) this.handleMapHover(event); });
+      map.on('mouseout', () => { if (this.map === map) this.clearMapHover(); });
+      map.on('zoomend', () => { if (this.map === map) map.resize(); });
       this.styleTimeout = setTimeout(() => {
-        if (!this.styleReady && !this.destroyed) {
+        if (!this.styleReady && !this.destroyed && this.map === map && generation === this.mapGeneration) {
           this.mapError = 'The basemap is taking too long to respond. You can retry, or use the region list below.';
           this.changeDetector.markForCheck();
         }
       }, 12_000);
     } catch {
-      if (!this.destroyed) {
+      if (!this.destroyed && generation === this.mapGeneration) {
         this.mapError = 'Interactive map is unavailable in this browser. The region list and forecast details remain available.';
         this.changeDetector.markForCheck();
       }
@@ -403,25 +573,26 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   private installGeometryLayers(): void {
     if (!this.map || !this.styleReady || !this.geometry || this.layersInstalled) return;
     try {
-      const before = this.map.getLayer('place_other') ? 'place_other' : undefined;
+      if (this.hasRequiredGeometryLayers()) {
+        this.layersInstalled = true;
+        this.updateMapValues();
+        if (this.selectedCity) this.moveToCity(this.selectedCity);
+        else if (!this.hasInitialFit) {
+          this.fitMapToRegions(0);
+          this.hasInitialFit = true;
+        }
+        return;
+      }
+      this.removeGeometryArtifacts();
+      const before = this.findLabelInsertionPoint();
       this.map.addSource(FILL_SOURCE_ID, { type: 'geojson', data: this.geometry, promoteId: 'regionId' });
       this.map.addLayer({
         id: FILL_LAYER_ID,
         type: 'fill',
         source: FILL_SOURCE_ID,
         paint: {
-          'fill-color': '#64748B',
-          'fill-opacity': [
-            'case',
-            ['boolean', ['feature-state', 'available'], false],
-            ['case',
-              ['boolean', ['feature-state', 'selected'], false],
-              ['interpolate', ['linear'], ['zoom'], 3.5, 0.68, 7, 0.58, 12, 0.44],
-              ['boolean', ['feature-state', 'hovered'], false],
-              ['interpolate', ['linear'], ['zoom'], 3.5, 0.64, 7, 0.54, 12, 0.4],
-              ['interpolate', ['linear'], ['zoom'], 3.5, 0.54, 7, 0.42, 12, 0.24]],
-            ['interpolate', ['linear'], ['zoom'], 3.5, 0.28, 7, 0.22, 12, 0.12],
-          ],
+          'fill-color': NO_DATA_COLOR,
+          'fill-opacity': mapFillOpacityExpression(),
         },
       }, before);
       this.map.addLayer({
@@ -444,8 +615,8 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
         type: 'symbol',
         source: LABEL_SOURCE_ID,
         layout: {
-          'text-field': ['get', 'labelText'],
-          'text-font': ['Open Sans Regular'],
+          'text-field': ['step', ['zoom'], ['get', 'labelText'], 8, ['get', 'fullLabelText']],
+          'text-font': ['Noto Sans Regular'],
           'text-size': ['interpolate', ['linear'], ['zoom'], 4, 9, 6, 11, 9, 12],
           'text-max-width': 9,
           'text-allow-overlap': false,
@@ -458,13 +629,69 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
           'text-opacity': ['interpolate', ['linear'], ['zoom'], 3.5, 0.65, 5, 1, 11, 0.86],
         },
       }, before);
+
+      this.map.addSource(CITY_SOURCE_ID, { type: 'geojson', data: this.makeSelectedCityCollection() });
+      this.map.addLayer({
+        id: CITY_LAYER_ID,
+        type: 'circle',
+        source: CITY_SOURCE_ID,
+        paint: {
+          'circle-radius': 6,
+          'circle-color': '#10B981',
+          'circle-stroke-color': '#F8FAFC',
+          'circle-stroke-width': 2,
+        },
+      }, before);
+
+      if (!this.hasRequiredGeometryLayers()) throw new Error('The DNO sources or display layers were not installed.');
       this.layersInstalled = true;
       this.updateMapValues();
       this.setFeatureStates();
-      this.fitMapToRegions(0);
+      if (this.selectedCity) this.moveToCity(this.selectedCity);
+      else if (!this.hasInitialFit) {
+        this.fitMapToRegions(0);
+        this.hasInitialFit = true;
+      }
     } catch {
+      this.layersInstalled = false;
+      this.removeGeometryArtifacts();
       this.geometryError = 'The map could not display the DNO boundary layer. Region selection still works below.';
       this.changeDetector.markForCheck();
+    }
+  }
+
+  private hasRequiredGeometryLayers(): boolean {
+    if (!this.map) return false;
+    return [FILL_SOURCE_ID, LABEL_SOURCE_ID, CITY_SOURCE_ID].every((id) => this.map!.getSource(id) !== undefined)
+      && [FILL_LAYER_ID, OUTLINE_LAYER_ID, LABEL_LAYER_ID, CITY_LAYER_ID]
+        .every((id) => this.map!.getLayer(id) !== undefined);
+  }
+
+  private findLabelInsertionPoint(): string | undefined {
+    const layers = this.map?.getStyle().layers ?? [];
+    const byId = layers.find((layer) => layer.id === 'place_other' && layer.type === 'symbol');
+    if (byId) return byId.id;
+    const placeName = layers.find((layer) => layer.type === 'symbol'
+      && 'source-layer' in layer && layer['source-layer'] === 'place');
+    if (placeName) return placeName.id;
+    return layers.find((layer) => layer.type === 'symbol')?.id;
+  }
+
+  private removeGeometryArtifacts(): void {
+    if (!this.map) return;
+    for (const layerId of [CITY_LAYER_ID, LABEL_LAYER_ID, OUTLINE_LAYER_ID, FILL_LAYER_ID]) {
+      try {
+        if (this.map.getLayer(layerId)) this.map.removeLayer(layerId);
+      } catch {
+        // Keep cleanup best-effort so a partial style install can be retried.
+      }
+    }
+    for (const sourceId of [CITY_SOURCE_ID, LABEL_SOURCE_ID, FILL_SOURCE_ID]) {
+      try {
+        if (this.map.getSource(sourceId)) this.map.removeSource(sourceId);
+      } catch {
+        // A source is removed only after its owned layers have been attempted.
+      }
     }
   }
 
@@ -479,6 +706,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
           regionId: feature.properties.regionId,
           shortName: region?.shortName ?? feature.properties.name,
           labelText: this.labelText(feature.properties.regionId, region?.shortName ?? feature.properties.name),
+          fullLabelText: this.labelText(feature.properties.regionId, displayNameForRegion(feature.properties.regionId)),
         },
       };
     });
@@ -491,19 +719,28 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     return `${name} · ${label}`;
   }
 
+  private makeSelectedCityCollection(): FeatureCollection<Point> {
+    const city = this.selectedCity;
+    const features: Feature<Point>[] = city === null ? [] : [{
+      type: 'Feature',
+      id: city.key,
+      geometry: { type: 'Point', coordinates: [city.longitude, city.latitude] },
+      properties: { cityKey: city.key, name: city.name, regionId: city.regionId },
+    }];
+    return { type: 'FeatureCollection', features };
+  }
+
   private updateMapValues(): void {
     if (this.map?.getLayer(FILL_LAYER_ID)) {
-      this.map.setPaintProperty(FILL_LAYER_ID, 'fill-color', [
-        'case',
-        ['boolean', ['feature-state', 'available'], false],
-        ['interpolate', ['linear'], ['feature-state', 'value'],
-          ...MAP_PALETTES[this.metric].flatMap((stop) => [stop.value, stop.color])],
-        '#64748B',
-      ]);
+      this.map.setPaintProperty(FILL_LAYER_ID, 'fill-color', mapColorExpression(this.metric));
     }
     if (this.map?.getSource(LABEL_SOURCE_ID) && this.geometry) {
       const source = this.map.getSource(LABEL_SOURCE_ID) as import('maplibre-gl').GeoJSONSource;
       source.setData(this.makeLabelCollection());
+    }
+    if (this.map?.getSource(CITY_SOURCE_ID)) {
+      const source = this.map.getSource(CITY_SOURCE_ID) as import('maplibre-gl').GeoJSONSource;
+      source.setData(this.makeSelectedCityCollection());
     }
     this.setFeatureStates();
   }
@@ -514,12 +751,11 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     for (const region of this.regions) {
       const row = this.data.regions.get(region.id);
       const slot = row?.slots[epochIndex];
-      const value = this.metric === 'clean' ? slot?.cleanEnergyPercentage ?? null : slot?.carbonIntensity?.forecast ?? null;
-      const available = value !== null && Number.isFinite(value) && value >= 0
-        && (this.metric !== 'clean' || value <= 100);
+      const value = this.visibleMetricValue(region.id, this.rawMetricValue(slot));
+      const available = value !== null;
       for (const source of [FILL_SOURCE_ID, LABEL_SOURCE_ID]) {
         this.map.setFeatureState({ source, id: region.id }, {
-          value: available ? value : 0,
+          value: value ?? 0,
           available,
           selected: region.id === this.selectedRegionId,
           hovered: region.id === this.hoveredFeatureId,
@@ -531,7 +767,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   private handleMapClick(event: MapMouseEvent): void {
     const regionId = this.eventRegionId(event);
     if (regionId === null) return;
-    this.selectRegion(regionId);
+    this.selectRegion(regionId, false);
     this.showPopup(regionId, event.lngLat);
   }
 
@@ -559,12 +795,10 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   private showPopup(regionId: number, position: { lng: number; lat: number }): void {
     if (!this.map || !this.maplibre || !this.data) return;
-    const region = this.regions.find((item) => item.id === regionId);
-    if (!region) return;
     const value = this.regionValues.find((item) => item.id === regionId);
-    const valueText = value?.value === null || value?.value === undefined ? 'No data'
-      : this.metric === 'clean' ? `${value.value.toFixed(1)}%` : `${value.value.toFixed(value.value % 1 === 0 ? 0 : 1)} gCO2/kWh`;
-    const text = `${region.name} · ${this.selectedTimeLabel} · ${valueText}`;
+    if (!value) return;
+    const intervalLabel = this.selectedSlotHasEnded ? ' · Historical interval' : '';
+    const text = `${displayNameForRegion(regionId)} · ${this.selectedTimeLabel} · ${value.display}${intervalLabel}`;
     if (this.popup === null) this.popup = new this.maplibre.Popup({ closeButton: false, closeOnClick: false, maxWidth: '260px' });
     this.popupRegionId = regionId;
     this.popup.setLngLat(position).setText(text).addTo(this.map);
@@ -609,6 +843,10 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
         return;
       }
       this.store.selectSlot(this.slotIndex + 1);
+      if (this.slotIndex >= this.sliderMaximum) {
+        this.stopPlayback();
+        return;
+      }
       this.schedulePlaybackTick();
     }, PLAY_INTERVAL_MS);
   }
@@ -622,19 +860,32 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   private refreshSnapshotAge(): void {
     this.clearAgeTimer();
-    const receivedAt = this.data?.receivedAt;
-    this.snapshotIsLocallyStale = receivedAt !== undefined && Date.now() - receivedAt >= LOCAL_STALE_AFTER_MS;
-    if (receivedAt !== undefined && !this.snapshotIsLocallyStale) {
-      this.staleTimeout = setTimeout(() => {
-        this.snapshotIsLocallyStale = true;
-        this.changeDetector.markForCheck();
-      }, Math.max(1, receivedAt + LOCAL_STALE_AFTER_MS - Date.now()));
+    this.now = Date.now();
+    if (!this.data || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return;
+    const boundaries: number[] = [];
+    for (const row of this.data.regions.values()) {
+      const metadata = this.metric === 'clean' ? row.generation : row.intensity;
+      const fetchedAt = metadata.fetchedAt === null ? null : parseLondonInstant(metadata.fetchedAt);
+      if (fetchedAt === null || fetchedAt > this.now) continue;
+      const refreshAt = fetchedAt + FORECAST_REFRESH_AFTER_MS;
+      const expiryAt = fetchedAt + FORECAST_MAXIMUM_AGE_MS + 1;
+      if (refreshAt > this.now) boundaries.push(refreshAt);
+      if (expiryAt > this.now) boundaries.push(expiryAt);
     }
+    if (boundaries.length === 0) return;
+    this.staleTimeout = setTimeout(() => {
+      this.now = Date.now();
+      this.updateMapValues();
+      this.changeDetector.markForCheck();
+      this.refreshSnapshotAge();
+    }, Math.max(1, Math.min(...boundaries) - this.now));
   }
 
   private refreshLocalClock(): void {
     this.now = Date.now();
     this.clearClockTimer();
+    this.updateMapValues();
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     const slotStart = this.data?.epochs[this.slotIndex];
     const slotEnd = slotStart === undefined ? null : slotStart + 30 * 60 * 1000;
     if (slotEnd !== null && slotEnd > this.now) {
@@ -664,36 +915,86 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   private destroyMap(): void {
+    this.mapGeneration++;
+    this.mapInitialization = null;
     this.dismissPopup();
     this.map?.remove();
     this.map = null;
     this.maplibre = null;
     this.layersInstalled = false;
-    this.hasFitGeometry = false;
+    this.hasInitialFit = false;
     this.styleReady = false;
     if (this.styleTimeout !== null) clearTimeout(this.styleTimeout);
     this.styleTimeout = null;
   }
 
   private fitMapToRegions(duration: number): void {
-    if (!this.map || !this.geometry || (this.hasFitGeometry && duration === 0)) return;
-    const points: number[][] = [];
-    for (const feature of this.geometry.features) {
-      if (feature.geometry && 'coordinates' in feature.geometry) collectCoordinates(feature.geometry.coordinates, points);
-    }
-    if (points.length === 0) return;
-    const longitudes = points.map(([longitude]) => longitude);
-    const latitudes = points.map(([, latitude]) => latitude);
-    const bounds: [[number, number], [number, number]] = [
-      [Math.min(...longitudes), Math.min(...latitudes)],
-      [Math.max(...longitudes), Math.max(...latitudes)],
-    ];
+    if (!this.map || !this.geometry) return;
+    const bounds = geometryBounds(this.geometry.features);
+    if (!bounds) return;
     this.map.fitBounds(bounds, {
       padding: { top: 34, right: 48, bottom: 38, left: 34 },
       maxZoom: 5.4,
       duration,
     });
-    this.hasFitGeometry = true;
+  }
+
+  private fitMapToRegion(regionId: number, duration: number): void {
+    if (!this.map || !this.geometry) return;
+    const feature = this.geometry.features.find((item) => item.properties.regionId === regionId);
+    if (!feature) return;
+    const bounds = geometryBounds([feature]);
+    if (!bounds) return;
+    this.map.fitBounds(bounds, { padding: 42, maxZoom: 7.5, duration });
+  }
+
+  private moveToCity(city: DnoCity): void {
+    if (!this.map || !this.styleReady || !this.layersInstalled) return;
+    if (this.map.getSource(CITY_SOURCE_ID)) {
+      const source = this.map.getSource(CITY_SOURCE_ID) as import('maplibre-gl').GeoJSONSource;
+      source.setData(this.makeSelectedCityCollection());
+    }
+    this.map.flyTo({
+      center: [city.longitude, city.latitude],
+      zoom: 11.5,
+      duration: this.reducedMotion ? 0 : 900,
+    });
+  }
+
+  private rawMetricValue(
+    slot: ValidatedRegionalForecast['slots'][number] | null | undefined,
+    metric: EnergyMapMetric = this.metric,
+  ): number | null {
+    if (!slot) return null;
+    return metric === 'clean' ? slot.cleanEnergyPercentage : slot.carbonIntensity?.forecast ?? null;
+  }
+
+  private visibleMetricValue(regionId: number, value: number | null): number | null {
+    return this.metricAge(regionId).usable ? this.validMetricValue(value) : null;
+  }
+
+  private metricAge(regionId: number, metric: EnergyMapMetric = this.metric) {
+    const row = this.data?.regions.get(regionId);
+    const metadata = row === undefined ? null : metric === 'clean' ? row.generation : row.intensity;
+    return assessRegionalMetricAge(metadata, this.now);
+  }
+
+  private validMetricValue(value: number | null, metric: EnergyMapMetric = this.metric): number | null {
+    if (value === null || !Number.isFinite(value) || value < 0 || (metric === 'clean' && value > 100)) {
+      return null;
+    }
+    return value;
+  }
+
+  private formatRegionValue(value: number | null, ageStatus: RegionalMetricFreshness): string {
+    if (ageStatus === 'expired') return 'Expired';
+    if (ageStatus === 'unknown') return 'Age unavailable';
+    if (ageStatus === 'unavailable') return 'Unavailable';
+    if (value === null) return this.selectedSlotHasEnded ? 'No data · Historical' : 'No data';
+    const numeric = this.metric === 'clean'
+      ? `${value.toFixed(0)}%` : `${value.toFixed(0)} gCO2/kWh`;
+    if (ageStatus === 'refresh') return `${numeric} · Refresh`;
+    return this.selectedSlotHasEnded ? `${numeric} · Historical` : numeric;
   }
 }
 
@@ -740,4 +1041,24 @@ function collectCoordinates(value: unknown, points: number[][]): void {
     return;
   }
   for (const nested of value) collectCoordinates(nested, points);
+}
+
+function geometryBounds(features: readonly GeometryFeature[]): [[number, number], [number, number]] | null {
+  const points: number[][] = [];
+  for (const feature of features) {
+    if (feature.geometry && 'coordinates' in feature.geometry) {
+      collectCoordinates(feature.geometry.coordinates, points);
+    }
+  }
+  if (points.length === 0) return null;
+  const longitudes = points.map(([longitude]) => longitude);
+  const latitudes = points.map(([, latitude]) => latitude);
+  return [
+    [Math.min(...longitudes), Math.min(...latitudes)],
+    [Math.max(...longitudes), Math.max(...latitudes)],
+  ];
+}
+
+function normalizeSearchText(value: string): string {
+  return value.trim().normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('en-GB');
 }
