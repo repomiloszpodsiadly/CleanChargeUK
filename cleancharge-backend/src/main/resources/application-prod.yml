@@ -8,5 +8,8 @@ spring:
     password: ${SPRING_DATASOURCE_PASSWORD:}
 
 cleancharge:
+  identity:
+    session:
+      cookie-secure: true
   carbon-api:
     base-url: ${CARBON_API_BASE_URL:https://api.carbonintensity.org.uk}

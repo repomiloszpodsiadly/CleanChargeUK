@@ -70,10 +70,20 @@ class ProductionConfigurationValidatorTest {
     void acceptsProductionOriginDatabaseTlsAndCanonicalProviderUrl() {
         assertThatCode(() -> {
             ProductionConfigurationValidator.validatePublicOrigin("https://cleancharge.example");
+            ProductionConfigurationValidator.validateSessionCookieSecurity("true");
             ProductionConfigurationValidator.validateDatasourceUrl(VALID_DATABASE_URL);
             ProductionConfigurationValidator.validateCarbonApiUrl("https://api.carbonintensity.org.uk");
         })
                 .doesNotThrowAnyException();
+    }
+
+    @Test
+    void requiresSecureSessionCookiesInProduction() {
+        for (String value : new String[]{null, "false", "0", " true"}) {
+            assertThatThrownBy(() -> ProductionConfigurationValidator.validateSessionCookieSecurity(value))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Production session cookies must be Secure");
+        }
     }
 
     @Test

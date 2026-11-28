@@ -63,6 +63,7 @@ public class ApiProblemFactory {
     ) throws IOException {
         response.setStatus(status.value());
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        response.setHeader("Cache-Control", "no-store");
         ProblemDetail problem = create(status, title, detail, code, request);
         response.setHeader(RequestCorrelationFilter.TRACE_ID_HEADER,
                 (String) problem.getProperties().get("traceId"));

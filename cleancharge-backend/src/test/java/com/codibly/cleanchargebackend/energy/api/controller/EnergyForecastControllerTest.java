@@ -8,6 +8,7 @@ import com.codibly.cleanchargebackend.energy.domain.EnergyForecastSnapshotFactor
 import com.codibly.cleanchargebackend.energy.domain.FuelType;
 import com.codibly.cleanchargebackend.energy.domain.GenerationSlot;
 import com.codibly.cleanchargebackend.geography.domain.CiRegion;
+import com.codibly.cleanchargebackend.identity.application.SessionService;
 import com.codibly.cleanchargebackend.shared.api.ApiExceptionHandler;
 import com.codibly.cleanchargebackend.shared.api.ApiProblemFactory;
 import com.codibly.cleanchargebackend.shared.config.SecurityConfig;
@@ -53,6 +54,7 @@ class EnergyForecastControllerTest {
     @Autowired MockMvc mockMvc;
     @MockitoBean EnergyForecastService forecasts;
     @MockitoBean Clock clock;
+    @MockitoBean SessionService sessionService;
 
     @Test
     void forecastHasSharedUtcAxisExplicitGapsRealZeroAndIndependentMetricCoverage() throws Exception {

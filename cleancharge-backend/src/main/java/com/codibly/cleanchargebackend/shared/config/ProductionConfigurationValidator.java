@@ -46,11 +46,18 @@ public class ProductionConfigurationValidator implements BeanFactoryPostProcesso
     @Override
     public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) throws BeansException {
         validatePublicOrigin(environment.getProperty("app.public-origin"));
+        validateSessionCookieSecurity(environment.getProperty("cleancharge.identity.session.cookie-secure"));
         validateDatasourceUrl(environment.getProperty("spring.datasource.url"));
         requireProperty("SPRING_DATASOURCE_USERNAME", environment.getProperty("spring.datasource.username"));
         requireProperty("SPRING_DATASOURCE_PASSWORD", environment.getProperty("spring.datasource.password"));
         validateDatasourceOverrides(environment);
         validateCarbonApiUrl(environment.getProperty("cleancharge.carbon-api.base-url"));
+    }
+
+    static void validateSessionCookieSecurity(String value) {
+        if (!"true".equalsIgnoreCase(value)) {
+            throw new IllegalArgumentException("Production session cookies must be Secure");
+        }
     }
 
     static void validatePublicOrigin(String value) {
