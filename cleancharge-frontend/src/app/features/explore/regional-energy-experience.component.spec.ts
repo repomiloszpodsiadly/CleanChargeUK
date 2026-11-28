@@ -6,14 +6,79 @@ import { RegionalEnergyForecastBatch } from '../../core/models/energy.model';
 import { RegionalEnergyExperienceComponent } from './regional-energy-experience.component';
 import { RegionalForecastStore } from './regional-forecast.store';
 
-vi.mock('maplibre-gl', () => ({
-  setWorkerUrl: vi.fn(),
-  Map: class {
-    constructor() {
-      throw new Error('WebGL is unavailable in the unit test renderer');
-    }
-  },
+const mapMockState = vi.hoisted(() => ({
+  throwOnConstruct: true,
+  instances: [] as unknown[],
 }));
+
+vi.mock('maplibre-gl', () => {
+  class MockMap {
+    readonly layers = new Map<string, { id: string; type: string; [key: string]: unknown }>();
+    readonly sources = new Map<string, { definition: unknown; setData: ReturnType<typeof vi.fn> }>();
+    readonly paintUpdates: { layerId: string; property: string; value: unknown }[] = [];
+    readonly featureStates: { source: string; id: string | number; state: Record<string, unknown> }[] = [];
+    readonly cameraMoves: { kind: string; value: unknown }[] = [];
+    readonly handlers = new Map<string, ((event: unknown) => void)[]>();
+    readonly canvas = { style: { cursor: '' } };
+    readonly controls: unknown[] = [];
+    resizeCount = 0;
+    removed = false;
+
+    constructor() {
+      if (mapMockState.throwOnConstruct) throw new Error('WebGL is unavailable in the unit test renderer');
+      mapMockState.instances.push(this);
+    }
+
+    addControl(control: unknown): void { this.controls.push(control); }
+    on(event: string, handler: (event: never) => void): void {
+      const listeners = this.handlers.get(event) ?? [];
+      listeners.push(handler as (event: unknown) => void);
+      this.handlers.set(event, listeners);
+      if (event === 'load') queueMicrotask(() => handler(undefined as never));
+    }
+    getStyle(): { layers: { id: string; type: string; 'source-layer': string }[] } {
+      return { layers: [{ id: 'place_other', type: 'symbol', 'source-layer': 'place' }] };
+    }
+    addSource(id: string, definition: unknown): void {
+      this.sources.set(id, { definition, setData: vi.fn() });
+    }
+    getSource(id: string): { definition: unknown; setData: ReturnType<typeof vi.fn> } | undefined {
+      return this.sources.get(id);
+    }
+    removeSource(id: string): void { this.sources.delete(id); }
+    addLayer(layer: { id: string; type: string; [key: string]: unknown }): void { this.layers.set(layer.id, layer); }
+    getLayer(id: string): { id: string; type: string; [key: string]: unknown } | undefined { return this.layers.get(id); }
+    removeLayer(id: string): void { this.layers.delete(id); }
+    setPaintProperty(layerId: string, property: string, value: unknown): void {
+      this.paintUpdates.push({ layerId, property, value });
+    }
+    setFeatureState(target: { source: string; id: string | number }, state: Record<string, unknown>): void {
+      this.featureStates.push({ ...target, state });
+    }
+    getCanvas(): { style: { cursor: string } } { return this.canvas; }
+    queryRenderedFeatures(): never[] { return []; }
+    fitBounds(value: unknown): void { this.cameraMoves.push({ kind: 'fitBounds', value }); }
+    flyTo(value: unknown): void { this.cameraMoves.push({ kind: 'flyTo', value }); }
+    resize(): void { this.resizeCount++; }
+    remove(): void { this.removed = true; }
+  }
+
+  class MockPopup {
+    removed = false;
+    setLngLat(): this { return this; }
+    setText(): this { return this; }
+    addTo(): this { return this; }
+    remove(): void { this.removed = true; }
+  }
+
+  return {
+    setWorkerUrl: vi.fn(),
+    Map: MockMap,
+    NavigationControl: class {},
+    AttributionControl: class {},
+    Popup: MockPopup,
+  };
+});
 
 describe('RegionalEnergyExperienceComponent', () => {
   let fixture: ComponentFixture<RegionalEnergyExperienceComponent>;
@@ -60,6 +125,8 @@ describe('RegionalEnergyExperienceComponent', () => {
   });
 
   beforeEach(async () => {
+    mapMockState.throwOnConstruct = true;
+    mapMockState.instances.length = 0;
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => geometryFixture() })));
     await TestBed.configureTestingModule({
       imports: [RegionalEnergyExperienceComponent],
@@ -106,8 +173,58 @@ describe('RegionalEnergyExperienceComponent', () => {
     const plan = vi.fn();
     fixture.componentInstance.planInRegion.subscribe(plan);
     (fixture.nativeElement.querySelector('.plan-button') as HTMLButtonElement).click();
-    expect(store.selection).toEqual({ regionId: 8, metric: 'intensity', slotTimestamp: iso(firstSlot + slotMs) });
+    expect(store.selection).toEqual({ regionId: 8, metric: 'intensity', slotTimestamp: iso(firstSlot + slotMs), cityKey: null });
     expect(api.getRegionalForecastBatch).toHaveBeenCalledTimes(1);
     expect(plan).toHaveBeenCalledWith(8);
+  });
+
+  it('installs and updates real map layers, searches localities, and resets repeatedly with reduced motion', async () => {
+    await vi.waitFor(() => expect(fixture.componentInstance.geometryLoading).toBe(false));
+    mapMockState.throwOnConstruct = false;
+    fixture.componentInstance.retryMap();
+
+    await vi.waitFor(() => expect(mapMockState.instances).toHaveLength(1));
+    const map = mapMockState.instances[0] as {
+      layers: Map<string, { id: string; type: string; paint?: Record<string, unknown> }>;
+      sources: Map<string, { setData: ReturnType<typeof vi.fn> }>;
+      cameraMoves: { kind: string; value: unknown }[];
+      paintUpdates: { layerId: string; property: string; value: unknown }[];
+    };
+    await vi.waitFor(() => expect(map.layers.size).toBe(4));
+    expect([...map.layers.keys()]).toEqual(expect.arrayContaining([
+      'cleancharge-dno-fill', 'cleancharge-dno-outline', 'cleancharge-dno-labels', 'cleancharge-selected-city',
+    ]));
+    expect(map.layers.get('cleancharge-dno-fill')?.paint?.['fill-opacity'])
+      .toEqual(expect.arrayContaining(['interpolate']));
+    expect(map.sources.has('cleancharge-selected-city')).toBe(true);
+
+    fixture.componentInstance.selectMetric('intensity');
+    expect(map.paintUpdates.at(-1)).toMatchObject({ layerId: 'cleancharge-dno-fill', property: 'fill-color' });
+
+    const input = fixture.nativeElement.querySelector('#dno-local-search') as HTMLInputElement;
+    input.value = 'Hull';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const cityResult = [...fixture.nativeElement.querySelectorAll('.map-search__results button')]
+      .find((button: HTMLButtonElement) => button.textContent?.includes('Kingston upon Hull')) as HTMLButtonElement;
+    expect(cityResult).toBeTruthy();
+    cityResult.click();
+    fixture.detectChanges();
+    expect(store.selection).toMatchObject({ regionId: 5, cityKey: 'kingston-upon-hull' });
+    expect(map.cameraMoves.at(-1)?.kind).toBe('flyTo');
+    expect(map.sources.get('cleancharge-selected-city')?.setData).toHaveBeenCalled();
+
+    fixture.componentInstance.selectRegion(6);
+    expect(store.selection).toMatchObject({ regionId: 6, cityKey: null });
+    expect(map.cameraMoves.at(-1)?.kind).toBe('fitBounds');
+    const fitCount = map.cameraMoves.filter((move) => move.kind === 'fitBounds').length;
+    Object.assign(fixture.componentInstance, { reducedMotion: true });
+    fixture.componentInstance.resetMapView();
+    fixture.componentInstance.resetMapView();
+    expect(map.cameraMoves.filter((move) => move.kind === 'fitBounds')).toHaveLength(fitCount + 2);
+
+    const api = TestBed.inject(EnergyApiService) as unknown as { getRegionalForecastBatch: ReturnType<typeof vi.fn> };
+    expect(api.getRegionalForecastBatch).toHaveBeenCalledTimes(1);
+    expect(fixture.nativeElement.textContent).toContain('North Wales, Merseyside and Cheshire');
   });
 });

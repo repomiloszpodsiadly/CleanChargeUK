@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { Subject, firstValueFrom, of } from 'rxjs';
+import { Subject, firstValueFrom, of, throwError } from 'rxjs';
 
 import { EnergyApiService } from '../../core/services/energy-api.service';
 import { RegionalEnergyForecastBatch } from '../../core/models/energy.model';
@@ -62,12 +62,39 @@ describe('RegionalForecastStore', () => {
     store.selectSlot(1);
     await firstValueFrom(store.load());
     expect(api.getRegionalForecastBatch).toHaveBeenCalledTimes(1);
-    expect(store.selection).toEqual({ regionId: 7, metric: 'intensity', slotTimestamp: '2026-11-28T11:00:00Z' });
+    expect(store.selection).toEqual({ regionId: 7, metric: 'intensity', slotTimestamp: '2026-11-28T11:00:00Z', cityKey: null });
+  });
+
+  it('shares locality selection between views and clears it when the region changes', () => {
+    store.selectCity(6, 'liverpool');
+    expect(store.selection).toMatchObject({ regionId: 6, cityKey: 'liverpool' });
+
+    store.selectRegion(5);
+    expect(store.selection).toMatchObject({ regionId: 5, cityKey: null });
+    expect(api.getRegionalForecastBatch).not.toHaveBeenCalled();
+  });
+
+  it('ignores a locality paired with the wrong DNO region', () => {
+    store.selectCity(5, 'liverpool');
+    expect(store.selection).toMatchObject({ regionId: 13, cityKey: null });
   });
 
   it('makes one new request for explicit refresh', async () => {
     await firstValueFrom(store.load());
     await firstValueFrom(store.load(true));
+    expect(api.getRegionalForecastBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains the last successful batch after a failed explicit refresh without issuing another request', async () => {
+    await firstValueFrom(store.load());
+    const cached = store.data;
+    api.getRegionalForecastBatch.mockReturnValueOnce(throwError(() => new Error('provider unavailable')));
+
+    const failedRefresh = await firstValueFrom(store.load(true));
+    expect(failedRefresh).toMatchObject({ kind: 'error', data: cached });
+    await firstValueFrom(store.load());
+
+    expect(store.data).toBe(cached);
     expect(api.getRegionalForecastBatch).toHaveBeenCalledTimes(2);
   });
 });

@@ -190,6 +190,39 @@ describe('DashboardComponent', () => {
     expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(3, null);
   });
 
+  it('focuses the existing planner after a valid Explore route handoff renders', async () => {
+    const scrollIntoView = vi.fn();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    const scrollDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    try {
+      queryRegionId = '6';
+      fixtureDestroyed = true;
+      fixture.destroy();
+      fixture = TestBed.createComponent(DashboardComponent);
+      component = fixture.componentInstance;
+      fixtureDestroyed = false;
+      fixture.detectChanges();
+
+      await fixture.whenStable();
+      const planner = fixture.nativeElement.querySelector('#planner-panel') as HTMLElement;
+      expect(component.selectedRegionId).toBe(6);
+      expect(scrollIntoView.mock.contexts).toContain(planner);
+      expect(focus.mock.contexts).toContain(planner);
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(3, 6);
+    } finally {
+      if (scrollDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollDescriptor);
+      } else {
+        delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+      }
+    }
+  });
+
   it('keeps a valid zero distinct from an unavailable day and never substitutes the current mix', () => {
     const cards = fixture.nativeElement.querySelectorAll('app-energy-day-card');
     expect(cards).toHaveLength(3);
