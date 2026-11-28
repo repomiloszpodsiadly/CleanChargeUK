@@ -148,9 +148,7 @@ public class EnergyForecastCache {
         onInterleavingPoint(key, InterleavingPoint.AFTER_FLIGHT_PUBLISHED);
         CacheEntry newest = snapshots.getIfPresent(key);
         if (isFresh(newest, clock.instant())) {
-            mine.future.complete(new RefreshResult(newest, ForecastFreshness.FRESH));
-            inFlight.remove(key, mine);
-            inFlightCapacity.release();
+            finishFlight(key, mine, new RefreshResult(newest, ForecastFreshness.FRESH), null);
             return project(new RefreshResult(newest, ForecastFreshness.FRESH), projection);
         }
         if (isStaleEligible(newest, clock.instant())) mine.staleCandidate = newest;
@@ -158,45 +156,115 @@ public class EnergyForecastCache {
         try {
             loaderExecutor.execute(() -> refresh(key, loader, mine));
         } catch (RejectedExecutionException exception) {
-            inFlight.remove(key, mine);
-            inFlightCapacity.release();
-            mine.future.completeExceptionally(new DependencyUnavailableException("Energy forecast service is temporarily busy", exception));
+            finishFlight(key, mine, null,
+                    new DependencyUnavailableException("Energy forecast service is temporarily busy", exception));
         }
         return await(mine, projection);
     }
 
     private void refresh(LoadKey key, Supplier<LoadedData> loader, Flight flight) {
+        if (!clock.instant().isBefore(flight.deadline)) {
+            finishDeadline(key, flight);
+            return;
+        }
+
+        LoadedData loaded;
         try {
-            if (!clock.instant().isBefore(flight.deadline)) {
-                completeDeadline(flight);
-                return;
-            }
-            LoadedData loaded;
             try (ProviderOperationContext.Scope ignored = ProviderOperationContext.open(flight.deadline)) {
                 loaded = loader.get();
             }
             validateLoadedData(key, loaded);
-            if (clock.instant().compareTo(flight.deadline) >= 0 || flight.future.isDone()) {
-                completeDeadline(flight);
+        } catch (DependencyUnavailableException exception) {
+            finishFailure(key, flight, exception, true);
+            return;
+        } catch (Throwable exception) {
+            finishFailure(key, flight, exception, false);
+            return;
+        }
+        finishLoaded(key, flight, loaded);
+    }
+
+    private void finishLoaded(LoadKey key, Flight flight, LoadedData loaded) {
+        synchronized (flight) {
+            if (flight.future.isDone()) {
+                cleanupFlight(key, flight);
                 return;
             }
-            CacheEntry refreshed = new CacheEntry(loaded, loaded.fetchedAt());
-            if (loaded.hasUsableData()) snapshots.put(key, refreshed);
-            flight.future.complete(new RefreshResult(refreshed, ForecastFreshness.FRESH));
-        } catch (DependencyUnavailableException exception) {
-            Instant now = clock.instant();
-            if (isStaleEligible(flight.staleCandidate, now)) {
-                flight.future.complete(new RefreshResult(flight.staleCandidate, ForecastFreshness.STALE));
-            } else {
-                flight.future.completeExceptionally(exception);
+            if (!clock.instant().isBefore(flight.deadline)) {
+                finishDeadlineLocked(key, flight);
+                return;
             }
-        } catch (Throwable exception) {
-            flight.future.completeExceptionally(exception);
-        } finally {
-            inFlight.remove(key, flight);
+
+            try {
+                CacheEntry refreshed = new CacheEntry(loaded, loaded.fetchedAt());
+                if (loaded.hasUsableData()) snapshots.put(key, refreshed);
+                finishFlightLocked(key, flight, new RefreshResult(refreshed, ForecastFreshness.FRESH), null);
+            } catch (Throwable failure) {
+                finishFlightLocked(key, flight, null, failure);
+            }
+        }
+    }
+
+    private void finishFailure(LoadKey key, Flight flight, Throwable failure, boolean allowStaleFallback) {
+        synchronized (flight) {
+            if (flight.future.isDone()) {
+                cleanupFlight(key, flight);
+                return;
+            }
+            if (!clock.instant().isBefore(flight.deadline)) {
+                finishDeadlineLocked(key, flight);
+                return;
+            }
+            RefreshResult stale = allowStaleFallback ? staleFallback(flight, clock.instant()) : null;
+            finishFlightLocked(key, flight, stale, stale == null ? failure : null);
+        }
+    }
+
+    private void finishDeadline(LoadKey key, Flight flight) {
+        synchronized (flight) {
+            if (flight.future.isDone()) {
+                cleanupFlight(key, flight);
+                return;
+            }
+            finishDeadlineLocked(key, flight);
+        }
+    }
+
+    private void finishDeadlineLocked(LoadKey key, Flight flight) {
+        RefreshResult stale = staleFallback(flight, clock.instant());
+        finishFlightLocked(key, flight, stale, stale == null
+                ? new DependencyUnavailableException("Energy forecast load exceeded its logical deadline")
+                : null);
+    }
+
+    private void finishFlight(LoadKey key, Flight flight, RefreshResult result, Throwable failure) {
+        synchronized (flight) {
+            if (flight.future.isDone()) {
+                cleanupFlight(key, flight);
+                return;
+            }
+            finishFlightLocked(key, flight, result, failure);
+        }
+    }
+
+    private void finishFlightLocked(LoadKey key, Flight flight, RefreshResult result, Throwable failure) {
+        cleanupFlight(key, flight);
+        if (result != null) flight.future.complete(result);
+        else flight.future.completeExceptionally(failure);
+    }
+
+    private void cleanupFlight(LoadKey key, Flight flight) {
+        onInterleavingPoint(key, InterleavingPoint.BEFORE_FLIGHT_CLEANUP);
+        if (inFlight.remove(key, flight)) {
             inFlightCapacity.release();
             onInterleavingPoint(key, InterleavingPoint.AFTER_FLIGHT_CLEANUP);
         }
+    }
+
+    private RefreshResult staleFallback(Flight flight, Instant now) {
+        return isStaleEligible(flight.staleCandidate, now)
+                ? new RefreshResult(flight.staleCandidate, ForecastFreshness.STALE)
+                : null;
     }
 
     private <T> T await(Flight flight, Function<RefreshResult, T> projection) {
@@ -244,12 +312,15 @@ public class EnergyForecastCache {
     }
 
     private void completeDeadline(Flight flight) {
-        CacheEntry stale = flight.staleCandidate;
-        if (isStaleEligible(stale, clock.instant())) {
-            flight.future.complete(new RefreshResult(stale, ForecastFreshness.STALE));
-        } else {
-            flight.future.completeExceptionally(new DependencyUnavailableException(
-                    "Energy forecast load exceeded its logical deadline"));
+        synchronized (flight) {
+            if (flight.future.isDone()) return;
+            RefreshResult stale = staleFallback(flight, clock.instant());
+            if (stale != null) {
+                flight.future.complete(stale);
+            } else {
+                flight.future.completeExceptionally(new DependencyUnavailableException(
+                        "Energy forecast load exceeded its logical deadline"));
+            }
         }
     }
 
@@ -392,6 +463,7 @@ public class EnergyForecastCache {
     void onInterleavingPoint(LoadKey key, InterleavingPoint point) { }
 
     enum InterleavingPoint {
-        AFTER_INITIAL_CACHE_LOOKUP, AFTER_FLIGHT_PUBLISHED, AFTER_SINGLE_FLIGHT_JOIN, AFTER_FLIGHT_CLEANUP
+        AFTER_INITIAL_CACHE_LOOKUP, AFTER_FLIGHT_PUBLISHED, AFTER_SINGLE_FLIGHT_JOIN,
+        BEFORE_FLIGHT_CLEANUP, AFTER_FLIGHT_CLEANUP
     }
 }

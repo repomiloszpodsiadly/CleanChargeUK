@@ -28,10 +28,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
@@ -156,9 +158,9 @@ class EnergyForecastCacheTest {
     void corruptedRegionalRefreshUsesTheEligibleCachedSnapshotAndKeepsItsFetchTime() {
         Instant fetchedAt = Instant.parse("2025-01-01T12:00:00Z");
         MutableClock clock = new MutableClock(fetchedAt);
-        EnergyForecastCache cache = cache(clock, new EnergyForecastCacheProperties());
         LocalDate date = LocalDate.parse("2025-01-01");
         var key = new EnergyForecastCache.LoadKey(EnergyForecastCache.LoadScope.REGIONAL_BATCH, date);
+        EnergyForecastCache cache = cache(clock, new EnergyForecastCacheProperties());
         cache.getOrLoad(key, 13, fetchedAt, () -> regionalBatchWithDataOnlyFor(date, fetchedAt, 13));
 
         clock.set(fetchedAt.plus(Duration.ofMinutes(5)));
@@ -167,7 +169,7 @@ class EnergyForecastCacheTest {
         });
 
         assertThat(stale.freshness()).isEqualTo(ForecastFreshness.STALE);
-        assertThat(stale.generationCoverage().validSlots()).isEqualTo(1);
+        assertThat(stale.generationCoverage().validSlots()).isEqualTo(144);
         assertThat(stale.generationProvenance().fetchedAt()).isEqualTo(fetchedAt);
     }
 
@@ -195,20 +197,22 @@ class EnergyForecastCacheTest {
     void validEmptyRefreshDoesNotEraseLastKnownGoodSnapshot() {
         Instant fetchedAt = Instant.parse("2025-01-01T12:00:00Z");
         MutableClock clock = new MutableClock(fetchedAt);
-        EnergyForecastCache cache = cache(clock, new EnergyForecastCacheProperties());
         LocalDate date = LocalDate.parse("2025-01-01");
         var key = nationalKey(date);
-        cache.getOrLoad(key, null, fetchedAt, () -> nationalData(date, fetchedAt, List.of(slot(fetchedAt))));
+        EnergyForecastCache cache = cache(clock, new EnergyForecastCacheProperties());
+        cache.getOrLoad(key, null, fetchedAt, () -> nationalData(date, fetchedAt,
+                List.of(slot(fetchedAt), slot(fetchedAt.plus(Duration.ofMinutes(30))))));
 
         clock.set(fetchedAt.plus(Duration.ofMinutes(5)));
         var empty = cache.getOrLoad(key, null, clock.instant(), () -> nationalData(date, clock.instant(), List.of()));
         assertThat(empty.generationCoverage().validSlots()).isZero();
         assertThat(empty.freshness()).isEqualTo(ForecastFreshness.FRESH);
 
+        // This immediate stale refresh must not join the just-completed empty flight.
         var stale = cache.getOrLoad(key, null, clock.instant(), () -> {
             throw new DependencyUnavailableException("NESO unavailable");
         });
-        assertThat(stale.generationCoverage().validSlots()).isEqualTo(1);
+        assertThat(stale.generationCoverage().validSlots()).isEqualTo(2);
         assertThat(stale.freshness()).isEqualTo(ForecastFreshness.STALE);
         assertThat(stale.generationProvenance().fetchedAt()).isEqualTo(fetchedAt);
     }
@@ -218,9 +222,16 @@ class EnergyForecastCacheTest {
         Instant now = Instant.parse("2025-01-01T12:00:00Z");
         MutableClock clock = new MutableClock(now);
         var registry = new SimpleMeterRegistry();
-        EnergyForecastCache cache = cache(clock, new EnergyForecastCacheProperties(), new EnergyMetrics(registry));
         LocalDate date = LocalDate.parse("2025-01-01");
         var key = nationalKey(date);
+        var recoveryKey = nationalKey(date.plusDays(1));
+        EnergyForecastCacheProperties properties = new EnergyForecastCacheProperties();
+        CountDownLatch sharedFlightCleaned = new CountDownLatch(1);
+        EnergyForecastCache cache = cache(clock, properties, new EnergyMetrics(registry),
+                (observedKey, point) -> {
+                    if (point != EnergyForecastCache.InterleavingPoint.AFTER_FLIGHT_CLEANUP) return;
+                    if (key.equals(observedKey)) sharedFlightCleaned.countDown();
+                });
         AtomicInteger loads = new AtomicInteger();
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -238,6 +249,7 @@ class EnergyForecastCacheTest {
             for (Future<EnergyForecastSnapshot> result : results) assertThat(result.get(3, TimeUnit.SECONDS).freshness())
                     .isEqualTo(ForecastFreshness.FRESH);
             assertThat(loads).hasValue(1);
+            assertThat(sharedFlightCleaned.await(3, TimeUnit.SECONDS)).isTrue();
             assertThat(cache.inFlightCount()).isZero();
             assertThat(registry.get("cleancharge.energy.cache.singleflight").tag("result", "joined")
                     .counter().count()).isGreaterThanOrEqualTo(1);
@@ -246,14 +258,114 @@ class EnergyForecastCacheTest {
             callers.shutdownNow();
         }
 
-        var recoveryKey = nationalKey(date.plusDays(1));
         assertThatThrownBy(() -> cache.getOrLoad(recoveryKey, null, now, () -> {
             throw new DependencyUnavailableException("temporary provider failure");
         })).isInstanceOf(DependencyUnavailableException.class);
         assertThat(cache.inFlightCount()).isZero();
+        assertThat(cache.availableInFlightPermits()).isEqualTo(properties.getMaximumInFlightKeys());
+        // Retrying immediately after failure must start a new load, not join the failed flight.
         var recovered = cache.getOrLoad(recoveryKey, null, now,
                 () -> nationalData(date.plusDays(1), now, List.of(slotAtNoon(date.plusDays(1)))));
         assertThat(recovered.generationCoverage().validSlots()).isEqualTo(1);
+    }
+
+    @Test
+    void failedOutcomeIsNotDeliveredUntilTheFlightIsRemovedAndItsPermitReleased() throws Exception {
+        Instant now = Instant.parse("2025-01-01T12:00:00Z");
+        MutableClock clock = new MutableClock(now);
+        LocalDate date = LocalDate.parse("2025-01-01");
+        var key = nationalKey(date);
+        CountDownLatch cleanupStarted = new CountDownLatch(1);
+        CountDownLatch releaseCleanup = new CountDownLatch(1);
+        EnergyForecastCacheProperties properties = new EnergyForecastCacheProperties();
+        EnergyForecastCache cache = cache(clock, properties, EnergyMetrics.noop(), (observedKey, point) -> {
+            if (key.equals(observedKey) && point == EnergyForecastCache.InterleavingPoint.BEFORE_FLIGHT_CLEANUP) {
+                cleanupStarted.countDown();
+                await(releaseCleanup);
+            }
+        });
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try {
+            Future<Throwable> result = caller.submit(() -> {
+                try {
+                    cache.getOrLoad(key, null, now, () -> {
+                        throw new DependencyUnavailableException("temporary provider failure");
+                    });
+                    return null;
+                } catch (Throwable failure) {
+                    return failure;
+                }
+            });
+
+            assertThat(cleanupStarted.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> result.get(100, TimeUnit.MILLISECONDS))
+                    .isInstanceOf(TimeoutException.class);
+            assertThat(cache.inFlightCount()).isEqualTo(1);
+            assertThat(cache.availableInFlightPermits()).isEqualTo(properties.getMaximumInFlightKeys() - 1);
+
+            releaseCleanup.countDown();
+            assertThat(result.get(3, TimeUnit.SECONDS)).isInstanceOf(DependencyUnavailableException.class);
+            assertThat(cache.inFlightCount()).isZero();
+            assertThat(cache.availableInFlightPermits()).isEqualTo(properties.getMaximumInFlightKeys());
+        } finally {
+            releaseCleanup.countDown();
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void callerDeadlineDoesNotReleaseAnActiveFlightOrPublishItsLateResult() throws Exception {
+        Instant now = Instant.parse("2025-01-01T12:00:00Z");
+        MutableClock clock = new MutableClock(now);
+        LocalDate date = LocalDate.parse("2025-01-01");
+        var key = nationalKey(date);
+        EnergyForecastCacheProperties properties = new EnergyForecastCacheProperties();
+        properties.setLogicalLoadTimeout(Duration.ofMillis(200));
+        CountDownLatch loaderStarted = new CountDownLatch(1);
+        CountDownLatch releaseLoader = new CountDownLatch(1);
+        CountDownLatch flightCleaned = new CountDownLatch(1);
+        AtomicInteger loads = new AtomicInteger();
+        EnergyForecastCache cache = cache(clock, properties, EnergyMetrics.noop(), (observedKey, point) -> {
+            if (key.equals(observedKey) && point == EnergyForecastCache.InterleavingPoint.AFTER_FLIGHT_CLEANUP) {
+                flightCleaned.countDown();
+            }
+        });
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        try {
+            Future<EnergyForecastSnapshot> timedOutCaller = callers.submit(() -> cache.getOrLoad(key, null, now, () -> {
+                loads.incrementAndGet();
+                loaderStarted.countDown();
+                await(releaseLoader, 10);
+                return nationalData(date, now, List.of(slot(now)));
+            }));
+            assertThat(loaderStarted.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> timedOutCaller.get(3, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(DependencyUnavailableException.class);
+
+            assertThat(cache.inFlightCount()).isEqualTo(1);
+            assertThat(cache.availableInFlightPermits()).isEqualTo(properties.getMaximumInFlightKeys() - 1);
+            assertThatThrownBy(() -> cache.getOrLoad(key, null, now, () -> {
+                loads.incrementAndGet();
+                return nationalData(date, now, List.of(slot(now)));
+            })).isInstanceOf(DependencyUnavailableException.class);
+            assertThat(loads).hasValue(1);
+
+            releaseLoader.countDown();
+            assertThat(flightCleaned.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(cache.inFlightCount()).isZero();
+            assertThat(cache.availableInFlightPermits()).isEqualTo(properties.getMaximumInFlightKeys());
+
+            var recovered = cache.getOrLoad(key, null, now, () -> {
+                loads.incrementAndGet();
+                return nationalData(date, now, List.of(slot(now), slot(now.plus(Duration.ofMinutes(30)))));
+            });
+            assertThat(loads).hasValue(2);
+            assertThat(recovered.generationCoverage().validSlots()).isEqualTo(2);
+        } finally {
+            releaseLoader.countDown();
+            callers.shutdownNow();
+        }
     }
 
     @Test
@@ -523,31 +635,56 @@ class EnergyForecastCacheTest {
     void callerInterruptionDoesNotCancelARefreshNeededByAnotherCaller() throws Exception {
         Instant now = Instant.parse("2025-01-01T12:00:00Z");
         MutableClock clock = new MutableClock(now);
-        EnergyForecastCache cache = cache(clock, new EnergyForecastCacheProperties());
+        EnergyForecastCacheProperties properties = new EnergyForecastCacheProperties();
         LocalDate date = LocalDate.parse("2025-01-01");
         var key = nationalKey(date);
         CountDownLatch loaderStarted = new CountDownLatch(1);
         CountDownLatch releaseLoader = new CountDownLatch(1);
+        CountDownLatch interruptedCallerReturned = new CountDownLatch(1);
+        CountDownLatch secondCallerJoined = new CountDownLatch(1);
         AtomicInteger loads = new AtomicInteger();
+        AtomicReference<Thread> interruptedThread = new AtomicReference<>();
+        AtomicReference<DependencyUnavailableException> interruption = new AtomicReference<>();
+        EnergyForecastCache cache = cache(clock, properties, EnergyMetrics.noop(), (observedKey, point) -> {
+            if (key.equals(observedKey) && point == EnergyForecastCache.InterleavingPoint.AFTER_SINGLE_FLIGHT_JOIN) {
+                secondCallerJoined.countDown();
+            }
+        });
         ExecutorService callers = Executors.newFixedThreadPool(2);
         try {
-            Future<?> interruptedCaller = callers.submit(() -> cache.getOrLoad(key, null, now, () -> {
-                loads.incrementAndGet();
-                loaderStarted.countDown();
-                await(releaseLoader);
-                return nationalData(date, now, List.of(slot(now)));
-            }));
+            callers.submit(() -> {
+                interruptedThread.set(Thread.currentThread());
+                try {
+                    cache.getOrLoad(key, null, now, () -> {
+                        loads.incrementAndGet();
+                        loaderStarted.countDown();
+                        await(releaseLoader);
+                        return nationalData(date, now, List.of(slot(now)));
+                    });
+                } catch (DependencyUnavailableException exception) {
+                    interruption.set(exception);
+                } finally {
+                    interruptedCallerReturned.countDown();
+                }
+            });
             assertThat(loaderStarted.await(3, TimeUnit.SECONDS)).isTrue();
-            interruptedCaller.cancel(true);
+            interruptedThread.get().interrupt();
+            assertThat(interruptedCallerReturned.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(interruption.get()).hasMessageContaining("interrupted");
+            assertThat(cache.inFlightCount()).isEqualTo(1);
+            assertThat(cache.availableInFlightPermits()).isEqualTo(properties.getMaximumInFlightKeys() - 1);
+
             Future<EnergyForecastSnapshot> secondCaller = callers.submit(() -> cache.getOrLoad(key, null, now,
                     () -> {
                         loads.incrementAndGet();
                         return nationalData(date, now, List.of(slot(now)));
                     }));
+            assertThat(secondCallerJoined.await(3, TimeUnit.SECONDS)).isTrue();
             releaseLoader.countDown();
             assertThat(secondCaller.get(3, TimeUnit.SECONDS).generationCoverage().validSlots()).isEqualTo(1);
             assertThat(loads).hasValue(1);
             assertThat(cache.inFlightCount()).isZero();
+            assertThat(cache.availableInFlightPermits()).isEqualTo(properties.getMaximumInFlightKeys());
         } finally {
             releaseLoader.countDown();
             callers.shutdownNow();
@@ -602,7 +739,7 @@ class EnergyForecastCacheTest {
         Map<Integer, EnergyForecastSnapshot> snapshots = new LinkedHashMap<>();
         for (CiRegion region : CiRegion.dnoRegions()) {
             List<GenerationSlot> generation = region.getId() == regionWithData
-                    ? List.of(slot(date.atStartOfDay(ZoneId.of("Europe/London")).toInstant())) : List.of();
+                    ? slots(date) : List.of();
             snapshots.put(region.getId(), snapshot(region.getId(), date, fetchedAt, generation, List.of()));
         }
         return EnergyForecastCache.LoadedData.regionalBatch(snapshots, fetchedAt);
