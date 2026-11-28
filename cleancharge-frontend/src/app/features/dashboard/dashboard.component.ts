@@ -1,5 +1,6 @@
 import { ChangeDetectorRef, Component, DestroyRef, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { ActivatedRoute } from '@angular/router';
 import {
   BehaviorSubject, Subject, catchError, combineLatest, distinctUntilChanged, filter, fromEvent, map, of,
   startWith, switchMap, timeout, timer,
@@ -27,6 +28,8 @@ import { ChargingPlannerComponent } from './charging-planner.component';
 import { EnergyDayCardComponent } from './energy-day-card.component';
 import { EnergyMixVisualizationComponent } from './energy-mix-visualization.component';
 import { EnergyForecastChartComponent } from './energy-forecast-chart.component';
+import { RegionalEnergyExperienceComponent } from '../explore/regional-energy-experience.component';
+import { DNO_REGION_BY_ID } from '../explore/dno-region-catalog';
 
 const API_TIMEOUT_MS = 25_000;
 const PLANNER_DEBOUNCE_MS = 180;
@@ -51,6 +54,7 @@ interface PlannerRequest {
     EnergyDayCardComponent,
     EnergyMixVisualizationComponent,
     EnergyForecastChartComponent,
+    RegionalEnergyExperienceComponent,
   ],
   templateUrl: './dashboard.component.html',
   styleUrls: ['./dashboard.component.css'],
@@ -63,6 +67,7 @@ export class DashboardComponent implements OnInit {
   private readonly retryForecastRequest = new Subject<void>();
   private readonly plannerRequests = new Subject<PlannerRequest>();
   private readonly energyApi = inject(EnergyApiService);
+  private readonly route = inject(ActivatedRoute);
   private plannerSelection: PlannerSelection = { regionId: null, hours: 3 };
   private clockTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -77,6 +82,13 @@ export class DashboardComponent implements OnInit {
   plannerState: ResourceState<OptimalWindowResponse> = { kind: 'connecting' };
 
   ngOnInit(): void {
+    const queryRegion = this.route.snapshot.queryParamMap.get('regionId');
+    const requestedRegionId = queryRegion === null ? null : Number(queryRegion);
+    if (Number.isInteger(requestedRegionId) && requestedRegionId !== null && DNO_REGION_BY_ID.has(requestedRegionId)) {
+      this.selectedRegionId = requestedRegionId;
+      this.plannerSelection = { ...this.plannerSelection, regionId: requestedRegionId };
+      this.regionSelection.next(requestedRegionId);
+    }
     this.loadRegions();
     this.loadDailyMix();
     this.loadForecast();
@@ -195,6 +207,21 @@ export class DashboardComponent implements OnInit {
     this.regionError = null;
     this.regionsLoading = true;
     this.fetchRegions();
+  }
+
+  planInRegion(regionId: number): void {
+    if (!DNO_REGION_BY_ID.has(regionId)) return;
+    this.selectRegion(regionId);
+    setTimeout(() => {
+      if (typeof document === 'undefined') return;
+      const planner = document.getElementById('planner-panel');
+      planner?.scrollIntoView({
+        behavior: typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ? 'auto' : 'smooth',
+        block: 'center',
+      });
+      planner?.focus({ preventScroll: true });
+    }, 0);
   }
 
   formatLondonInstant(value: string): string {

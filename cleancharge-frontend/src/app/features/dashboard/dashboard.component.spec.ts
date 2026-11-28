@@ -1,4 +1,6 @@
+import { Component, EventEmitter, Output } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ActivatedRoute } from '@angular/router';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
 import {
@@ -8,7 +10,17 @@ import {
   OptimalWindowResponse,
 } from '../../core/models/energy.model';
 import { EnergyApiService } from '../../core/services/energy-api.service';
+import { RegionalEnergyExperienceComponent } from '../explore/regional-energy-experience.component';
 import { DashboardComponent } from './dashboard.component';
+
+@Component({
+  selector: 'app-regional-energy-experience',
+  standalone: true,
+  template: '',
+})
+class RegionalEnergyExperienceStub {
+  @Output() planInRegion = new EventEmitter<number>();
+}
 
 vi.mock('chart.js/auto', () => ({
   default: class {
@@ -107,12 +119,14 @@ describe('DashboardComponent', () => {
   let fixture: ComponentFixture<DashboardComponent>;
   let component: DashboardComponent;
   let fixtureDestroyed = false;
+  let queryRegionId: string | null = null;
 
   beforeEach(async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2030-01-01T12:00:00Z'));
     fixtureDestroyed = false;
     vi.resetAllMocks();
+    queryRegionId = null;
     apiMock.getRegions.mockReturnValue(of(regions));
     apiMock.getDaily.mockReturnValue(of(partialDaily()));
     apiMock.getForecast.mockReturnValue(of(forecastResponse()));
@@ -120,7 +134,13 @@ describe('DashboardComponent', () => {
 
     await TestBed.configureTestingModule({
       imports: [DashboardComponent],
-      providers: [{ provide: EnergyApiService, useValue: apiMock }],
+      providers: [
+        { provide: EnergyApiService, useValue: apiMock },
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: { get: () => queryRegionId } } } },
+      ],
+    }).overrideComponent(DashboardComponent, {
+      remove: { imports: [RegionalEnergyExperienceComponent] },
+      add: { imports: [RegionalEnergyExperienceStub] },
     }).compileComponents();
 
     fixture = TestBed.createComponent(DashboardComponent);
@@ -145,6 +165,29 @@ describe('DashboardComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('Comparison is limited by incomplete coverage');
     expect(fixture.nativeElement.textContent).toContain('Forecast coverage');
     expect(fixture.nativeElement.textContent).toContain('Best window among the available forecast data');
+  });
+
+  it('applies a valid planner region handoff and safely ignores an unsupported query ID', () => {
+    fixtureDestroyed = true;
+    fixture.destroy();
+    queryRegionId = '13';
+    fixture = TestBed.createComponent(DashboardComponent);
+    component = fixture.componentInstance;
+    fixtureDestroyed = false;
+    fixture.detectChanges();
+    expect(apiMock.getDaily).toHaveBeenLastCalledWith(13);
+    expect(apiMock.getForecast).toHaveBeenLastCalledWith(13);
+    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(3, 13);
+
+    fixtureDestroyed = true;
+    fixture.destroy();
+    queryRegionId = '99';
+    fixture = TestBed.createComponent(DashboardComponent);
+    component = fixture.componentInstance;
+    fixtureDestroyed = false;
+    fixture.detectChanges();
+    expect(apiMock.getDaily).toHaveBeenLastCalledWith(null);
+    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(3, null);
   });
 
   it('keeps a valid zero distinct from an unavailable day and never substitutes the current mix', () => {

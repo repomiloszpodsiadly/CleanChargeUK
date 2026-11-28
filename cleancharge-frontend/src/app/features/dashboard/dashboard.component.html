@@ -81,6 +81,8 @@
     }
   </section>
 
+  <app-regional-energy-experience (planInRegion)="planInRegion($event)"></app-regional-energy-experience>
+
   <section class="daily-section" aria-labelledby="daily-title">
     <header class="section-heading">
       <div>
@@ -161,7 +163,7 @@
       [now]="now"
       (retry)="retryForecast()">
     </app-energy-forecast-chart>
-    <app-charging-planner
+    <app-charging-planner id="planner-panel" tabindex="-1"
       [hours]="selectedHours"
       [state]="plannerState"
       [regionName]="selectedRegionName"

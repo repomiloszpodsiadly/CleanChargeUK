@@ -1,9 +1,13 @@
 <div class="app-shell">
   <header class="app-shell__header">
-    <div class="app-shell__brand" aria-label="CleanCharge UK">
+    <a class="app-shell__brand" routerLink="/" aria-label="CleanCharge UK overview">
       <span class="app-shell__mark" aria-hidden="true">C</span>
       <span>CleanCharge <span class="app-shell__brand-region">UK</span></span>
-    </div>
+    </a>
+    <nav class="app-shell__nav" aria-label="Main navigation">
+      <a routerLink="/" routerLinkActive="app-shell__nav-link--active" [routerLinkActiveOptions]="{ exact: true }">Overview</a>
+      <a routerLink="/explore" routerLinkActive="app-shell__nav-link--active">Explore map</a>
+    </nav>
     <div class="app-shell__context">
       <span class="app-shell__pulse" aria-hidden="true"></span>
       GB grid intelligence
@@ -13,6 +17,6 @@
     <router-outlet></router-outlet>
   </main>
   <footer class="app-shell__attribution">
-    Energy data: <a href="https://carbon-intensity.github.io/api-definitions/" target="_blank" rel="noopener noreferrer">Carbon Intensity API by NESO</a>, licensed under CC BY 4.0.
+    Energy data: <a href="https://carbon-intensity.github.io/api-definitions/" target="_blank" rel="noopener noreferrer">Carbon Intensity API by NESO</a>, licensed under CC BY 4.0. DNO boundaries are approximate NESO Open Data; the basemap uses OpenFreeMap, OpenMapTiles and OpenStreetMap.
   </footer>
 </div>

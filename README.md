@@ -51,6 +51,14 @@ The forecast endpoints accept no arbitrary historical range; `/energy/forecast` 
 
 Energy data is provided by the [Carbon Intensity API from NESO](https://carbon-intensity.github.io/api-definitions/) under CC BY 4.0; the application links this attribution in its footer.
 
+### CCUK-004 regional map
+
+The Overview includes an interactive DNO map, and `/explore` opens the larger map with the same selection, metric and UTC half-hour forecast position. Both use one shared in-memory regional batch from `GET /api/v1/energy/regions/forecast`; the browser reuses successful data for five minutes and does not poll. Slider movement, playback, region selection and metric changes only read the loaded snapshot. Planning from the map selects the region in the existing planner; it does not reserve a charger.
+
+Map rendering uses MapLibre GL JS 6.20.0 with the OpenFreeMap Fiord style. The basemap needs access to `tiles.openfreemap.org`; visible credits name OpenFreeMap, OpenMapTiles and OpenStreetMap. The 14 local DNO polygons come from the 2024 NESO GB DNO licence area dataset, transformed from EPSG:27700 to WGS84 and documented in [`cleancharge-frontend/public/maps/README.md`](cleancharge-frontend/public/maps/README.md). The source areas are approximate and should not be used to identify service for an individual address.
+
+The map colours are continuous visual scales for clean generation percentage and carbon-intensity forecast. They are illustrative comparisons, not NESO classifications or safety thresholds. Numeric zero remains a valid value; missing data is shown in neutral grey. Carbon intensity uses forecast values for map colouring and keeps any reported actual value separate in the detail panel. No charging stations, reservations or live-grid measurements are fabricated.
+
 Responses with missing or invalid upstream data are reported as unavailable rather than presented as successful forecasts. The planner uses a rolling 48-hour evaluation horizon and reports valid half-hour slots against the full slots eligible from the first boundary at or after `asOf` through the last slot ending inside that horizon (96 aligned, 95 non-aligned). A partial forecast can still produce a recommendation, described as best among the available data. Regional calendars, reservations, and vehicle scheduling belong to later tracks.
 
 ## Architecture and data

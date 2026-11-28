@@ -202,6 +202,13 @@ try {
   await waitFor(`${frontendUrl}/healthz`, async response => response.ok && (await response.text()).trim() === 'ok', deadline);
   const home = await waitFor(frontendUrl, async response => response.ok && (await response.text()).includes('<app-root'), deadline);
   if (!home.ok) throw new Error('Frontend root did not return the SPA shell');
+  const csp = home.headers.get('content-security-policy') ?? '';
+  for (const requiredDirective of ["worker-src 'self'", 'connect-src', 'https://tiles.openfreemap.org', 'img-src']) {
+    if (!csp.includes(requiredDirective)) throw new Error(`Production CSP is missing ${requiredDirective}`);
+  }
+  if (/(?:^|[\s;])https:(?:[\s;]|$)/.test(csp) || csp.includes('blob:') || csp.includes('unsafe-eval')) {
+    throw new Error('Production CSP contains an unnecessarily broad map or script source');
+  }
   const routeConfigResponse = await fetch(`${frontendUrl}/_routes.json`);
   const routeConfig = await routeConfigResponse.json();
   if (!routeConfigResponse.ok || JSON.stringify(routeConfig.include) !== JSON.stringify(['/api/*'])) {
@@ -212,8 +219,26 @@ try {
   if (!headersConfigResponse.ok || !headersConfig.includes('Content-Security-Policy:') || !headersConfig.includes('Cache-Control: no-store')) {
     throw new Error('Cloudflare Pages static headers were not included in the production build');
   }
+  if (!headersConfig.includes("worker-src 'self'") || !headersConfig.includes('https://tiles.openfreemap.org')
+      || headersConfig.includes('unsafe-eval') || headersConfig.includes('blob:')) {
+    throw new Error('Cloudflare Pages CSP does not match the map’s same-origin worker and exact tile host');
+  }
   const deepLink = await fetch(`${frontendUrl}/a/deep/link`);
   if (!deepLink.ok || !(await deepLink.text()).includes('<app-root')) throw new Error('SPA deep link did not return index.html');
+  const explore = await fetch(`${frontendUrl}/explore`);
+  if (!explore.ok || !(await explore.text()).includes('<app-root')) throw new Error('Explore deep link did not return index.html');
+  const geometryResponse = await fetch(`${frontendUrl}/maps/dno-regions.geojson`);
+  const geometryType = geometryResponse.headers.get('content-type') ?? '';
+  const geometry = await geometryResponse.json();
+  assert.equal(geometryResponse.status, 200, 'DNO geometry asset must be served as a static file');
+  assert.match(geometryType, /application\/(?:geo\+json|json)/i, 'DNO geometry must use a JSON MIME type');
+  assert.equal(geometry.type, 'FeatureCollection', 'DNO geometry must not be replaced by the SPA shell');
+  assert.deepEqual(geometry.features.map(feature => feature.properties.regionId).sort((a, b) => a - b),
+    Array.from({ length: 14 }, (_, index) => index + 1), 'geometry asset must contain the 14 stable DNO region IDs');
+  assert.ok(Buffer.byteLength(JSON.stringify(geometry)) < 2 * 1024 * 1024, 'DNO geometry asset must remain under 2 MiB');
+  const workerResponse = await fetch(`${frontendUrl}/assets/maplibre-gl-worker.mjs`);
+  assert.equal(workerResponse.status, 200, 'same-origin MapLibre worker asset must be served');
+  assert.match(workerResponse.headers.get('content-type') ?? '', /javascript/i, 'MapLibre worker must be served with a JavaScript MIME type');
   const regionsResponse = await fetch(`${frontendUrl}/api/v1/energy/regions`);
   const regions = await regionsResponse.json();
   assert.equal(regionsResponse.status, 200, 'Nginx API proxy did not return the region catalog');

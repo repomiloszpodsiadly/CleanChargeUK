@@ -2,7 +2,13 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 
-import { DailyEnergyResponse, EnergyForecastResponse, EnergyRegion, OptimalWindowResponse } from '../models/energy.model';
+import {
+  DailyEnergyResponse,
+  EnergyForecastResponse,
+  EnergyRegion,
+  OptimalWindowResponse,
+  RegionalEnergyForecastBatch,
+} from '../models/energy.model';
 
 @Injectable({ providedIn: 'root' })
 export class EnergyApiService {
@@ -20,6 +26,10 @@ export class EnergyApiService {
   getForecast(regionId: number | null): Observable<EnergyForecastResponse> {
     const params = regionId === null ? new HttpParams() : new HttpParams().set('regionId', regionId);
     return this.http.get<EnergyForecastResponse>('/api/v1/energy/forecast', { params });
+  }
+
+  getRegionalForecastBatch(): Observable<RegionalEnergyForecastBatch> {
+    return this.http.get<RegionalEnergyForecastBatch>('/api/v1/energy/regions/forecast');
   }
 
   getOptimalWindow(hours: number, regionId: number | null): Observable<OptimalWindowResponse> {
