@@ -9,6 +9,7 @@ import {
   Input,
   OnDestroy,
   Output,
+  ViewEncapsulation,
   ViewChild,
   inject,
 } from '@angular/core';
@@ -64,7 +65,9 @@ const CITY_LAYER_ID = 'cleancharge-selected-city';
   selector: 'app-regional-energy-experience',
   standalone: true,
   imports: [CommonModule, DecimalPipe],
+  encapsulation: ViewEncapsulation.None,
   templateUrl: './regional-energy-experience.component.html',
+  styleUrl: './regional-energy-experience.component.css',
 })
 export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestroy {
   @Input() expanded = false;
@@ -93,6 +96,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   private styleReady = false;
   private hoveredFeatureId: number | null = null;
   private reducedMotion = false;
+  private lastClockObservation: { selectedTime: string | null; slotEnded: boolean } | null = null;
 
   state: RegionalForecastState = { kind: 'connecting' };
   selectedRegionId = 13;
@@ -121,6 +125,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((state) => {
         this.state = state;
+        this.dismissPopup();
         this.updateTimeIndex();
         this.refreshSnapshotAge();
         this.refreshLocalClock();
@@ -279,6 +284,19 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   get selectedIntensityForecast(): number | null {
     if (!this.metricAge(this.selectedRegionId, 'intensity').usable) return null;
     return this.validMetricValue(this.selectedSlot?.carbonIntensity?.forecast ?? null, 'intensity');
+  }
+
+  get selectedIntensityAgeStatus(): RegionalMetricFreshness {
+    return this.metricAge(this.selectedRegionId, 'intensity').status;
+  }
+
+  get selectedIntensityFreshnessNote(): string | null {
+    const status = this.selectedIntensityAgeStatus;
+    if (status === 'refresh') return 'Intensity snapshot may be stale; refresh recommended.';
+    if (status === 'expired') return 'Intensity value hidden because its upstream snapshot has expired.';
+    if (status === 'unknown') return 'Intensity value hidden because its upstream fetch time is unknown.';
+    if (status === 'unavailable') return 'Intensity is marked unavailable by the source.';
+    return null;
   }
 
   get sourceLabel(): string {
@@ -445,6 +463,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       this.stopPlayback();
       this.clearClockTimer();
       this.clearAgeTimer();
+      this.dismissPopup();
     } else {
       this.refreshLocalClock();
       this.refreshSnapshotAge();
@@ -499,6 +518,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       }), 'bottom-right');
       map.on('load', () => {
         if (this.map !== map || generation !== this.mapGeneration) return;
+        this.resizeMapIfReady(map);
         this.styleReady = true;
         this.mapError = null;
         if (this.styleTimeout !== null) clearTimeout(this.styleTimeout);
@@ -533,7 +553,6 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       map.on('click', (event) => { if (this.map === map) this.handleMapClick(event); });
       map.on('mousemove', (event) => { if (this.map === map) this.handleMapHover(event); });
       map.on('mouseout', () => { if (this.map === map) this.clearMapHover(); });
-      map.on('zoomend', () => { if (this.map === map) map.resize(); });
       this.styleTimeout = setTimeout(() => {
         if (!this.styleReady && !this.destroyed && this.map === map && generation === this.mapGeneration) {
           this.mapError = 'The basemap is taking too long to respond. You can retry, or use the region list below.';
@@ -864,17 +883,21 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     if (!this.data || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return;
     const boundaries: number[] = [];
     for (const row of this.data.regions.values()) {
-      const metadata = this.metric === 'clean' ? row.generation : row.intensity;
-      const fetchedAt = metadata.fetchedAt === null ? null : parseLondonInstant(metadata.fetchedAt);
-      if (fetchedAt === null || fetchedAt > this.now) continue;
-      const refreshAt = fetchedAt + FORECAST_REFRESH_AFTER_MS;
-      const expiryAt = fetchedAt + FORECAST_MAXIMUM_AGE_MS + 1;
-      if (refreshAt > this.now) boundaries.push(refreshAt);
-      if (expiryAt > this.now) boundaries.push(expiryAt);
+      for (const metadata of [row.generation, row.intensity]) {
+        if (metadata.status === 'UNAVAILABLE' || metadata.fetchedAt === null) continue;
+        const fetchedAt = parseLondonInstant(metadata.fetchedAt);
+        if (fetchedAt === null || fetchedAt > this.now) continue;
+        const refreshAt = fetchedAt + FORECAST_REFRESH_AFTER_MS;
+        const expiryAt = fetchedAt + FORECAST_MAXIMUM_AGE_MS + 1;
+        if (refreshAt > this.now) boundaries.push(refreshAt);
+        if (expiryAt > this.now) boundaries.push(expiryAt);
+      }
     }
     if (boundaries.length === 0) return;
     this.staleTimeout = setTimeout(() => {
+      this.staleTimeout = null;
       this.now = Date.now();
+      this.dismissPopup();
       this.updateMapValues();
       this.changeDetector.markForCheck();
       this.refreshSnapshotAge();
@@ -885,12 +908,21 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     this.now = Date.now();
     this.clearClockTimer();
     this.updateMapValues();
-    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const selectedTime = this.selectedTime;
     const slotStart = this.data?.epochs[this.slotIndex];
     const slotEnd = slotStart === undefined ? null : slotStart + 30 * 60 * 1000;
+    const slotEnded = slotEnd !== null && slotEnd <= this.now;
+    if (this.lastClockObservation?.selectedTime === selectedTime
+      && !this.lastClockObservation.slotEnded && slotEnded) {
+      this.dismissPopup();
+    }
+    this.lastClockObservation = { selectedTime, slotEnded };
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     if (slotEnd !== null && slotEnd > this.now) {
       this.clockTimer = setTimeout(() => {
+        this.clockTimer = null;
         this.now = Date.now();
+        this.dismissPopup();
         this.changeDetector.markForCheck();
         this.refreshLocalClock();
       }, Math.max(1, slotEnd - this.now + 1));
@@ -910,8 +942,16 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   private observeResize(): void {
     if (typeof ResizeObserver === 'undefined') return;
-    this.resizeObserver = new ResizeObserver(() => this.map?.resize());
+    this.resizeObserver = new ResizeObserver(() => {
+      if (this.map) this.resizeMapIfReady(this.map);
+    });
     this.resizeObserver.observe(this.mapContainer.nativeElement);
+  }
+
+  private resizeMapIfReady(map: MapLibreMap): void {
+    const { width, height } = this.mapContainer.nativeElement.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return;
+    map.resize();
   }
 
   private destroyMap(): void {
@@ -932,6 +972,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     if (!this.map || !this.geometry) return;
     const bounds = geometryBounds(this.geometry.features);
     if (!bounds) return;
+    this.resizeMapIfReady(this.map);
     this.map.fitBounds(bounds, {
       padding: { top: 34, right: 48, bottom: 38, left: 34 },
       maxZoom: 5.4,
@@ -945,11 +986,13 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     if (!feature) return;
     const bounds = geometryBounds([feature]);
     if (!bounds) return;
+    this.resizeMapIfReady(this.map);
     this.map.fitBounds(bounds, { padding: 42, maxZoom: 7.5, duration });
   }
 
   private moveToCity(city: DnoCity): void {
     if (!this.map || !this.styleReady || !this.layersInstalled) return;
+    this.resizeMapIfReady(this.map);
     if (this.map.getSource(CITY_SOURCE_ID)) {
       const source = this.map.getSource(CITY_SOURCE_ID) as import('maplibre-gl').GeoJSONSource;
       source.setData(this.makeSelectedCityCollection());

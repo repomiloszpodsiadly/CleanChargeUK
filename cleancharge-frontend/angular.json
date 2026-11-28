@@ -35,8 +35,7 @@
             ],
             "styles": [
               "src/styles.css",
-              "node_modules/maplibre-gl/dist/maplibre-gl.css",
-              "src/app/features/explore/regional-energy-experience.component.css"
+              "node_modules/maplibre-gl/dist/maplibre-gl.css"
             ]
           },
           "configurations": {
@@ -49,8 +48,8 @@
                 },
                 {
                   "type": "anyComponentStyle",
-                  "maximumWarning": "4kB",
-                  "maximumError": "8kB"
+                  "maximumWarning": "20kB",
+                  "maximumError": "22kB"
                 }
               ],
               "outputHashing": "all"

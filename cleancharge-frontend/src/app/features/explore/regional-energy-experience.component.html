@@ -146,11 +146,16 @@
         @if (expiredMetricValueLabel; as historicalValue) {
           <p class="historical-value">Expired snapshot historical value <strong>{{ historicalValue }}</strong>. It is excluded from current map colours.</p>
         }
-        @if (metric === 'clean' && selectedIntensityForecast !== null) {
-          <p class="secondary-value">Carbon intensity forecast <strong>{{ selectedIntensityForecast | number: '1.0-1' }} gCO2/kWh</strong></p>
+        @if (metric === 'clean') {
+          @if (selectedIntensityForecast !== null) {
+            <p class="secondary-value">Carbon intensity forecast <strong>{{ selectedIntensityForecast | number: '1.0-1' }} gCO2/kWh</strong></p>
+          }
+          @if (selectedIntensityFreshnessNote; as intensityFreshnessNote) {
+            <p class="secondary-value-status" [class.secondary-value-status--stale]="selectedIntensityAgeStatus === 'refresh'">{{ intensityFreshnessNote }}</p>
+          }
         }
         @if (metric === 'intensity' && selectedIntensityActual !== null) {
-          <p class="secondary-value">Observed actual, reported separately <strong>{{ selectedIntensityActual | number: '1.0-1' }} gCO2/kWh</strong></p>
+          <p class="secondary-value">{{ selectedSlotHasEnded ? 'Observed actual for historical interval' : 'Observed actual for selected half-hour' }} <strong>{{ selectedIntensityActual | number: '1.0-1' }} gCO2/kWh</strong></p>
         }
         @if (selectedRegionMetadata; as metadata) {
           <div class="coverage-row"><span>{{ metric === 'clean' ? 'Generation' : 'Intensity' }} coverage</span><strong>{{ metadata.coveragePercentage | number: '1.0-0' }}%</strong></div>
