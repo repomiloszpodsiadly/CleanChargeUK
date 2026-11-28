@@ -1,0 +1,13 @@
+.explore-page { display: grid; gap: 1rem; max-width: 1600px; min-width: 0; margin: 0 auto; }
+.explore-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 1.5rem; padding: .2rem 0 .4rem; }
+.back-link { display: inline-flex; align-items: center; min-height: 40px; color: var(--cc-accent); font-size: .76rem; font-weight: 700; text-decoration: none; }
+.eyebrow { margin: .55rem 0 .45rem; color: var(--cc-accent); font-size: .68rem; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
+.explore-heading h1 { margin: 0; font-size: clamp(2rem, 4vw, 3.2rem); font-weight: 730; letter-spacing: -.055em; line-height: 1.03; }
+.explore-intro { max-width: 650px; margin: .7rem 0 0; color: var(--cc-muted); font-size: .9rem; line-height: 1.6; }
+.explore-availability { display: inline-flex; align-items: center; gap: .5rem; flex: 0 0 auto; padding: .55rem .75rem; border: 1px solid var(--cc-border); border-radius: 999px; color: #a8c8c4; background: rgba(16, 28, 44, .7); font-size: .7rem; }
+.explore-availability span { width: 7px; height: 7px; border-radius: 50%; background: var(--cc-primary); box-shadow: 0 0 10px rgba(16, 185, 129, .5); }
+.explore-footnote { margin: 0; padding: .3rem .2rem 0; color: var(--cc-muted); font-size: .66rem; line-height: 1.5; }
+@media (max-width: 620px) {
+  .explore-heading { align-items: flex-start; flex-direction: column; gap: .8rem; }
+  .explore-intro { font-size: .8rem; }
+}

@@ -1,5 +1,6 @@
-import { ChangeDetectorRef, Component, DestroyRef, OnInit, inject } from '@angular/core';
+import { afterNextRender, ChangeDetectorRef, Component, DestroyRef, Injector, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { ActivatedRoute } from '@angular/router';
 import {
   BehaviorSubject, Subject, catchError, combineLatest, distinctUntilChanged, filter, fromEvent, map, of,
   startWith, switchMap, timeout, timer,
@@ -27,6 +28,8 @@ import { ChargingPlannerComponent } from './charging-planner.component';
 import { EnergyDayCardComponent } from './energy-day-card.component';
 import { EnergyMixVisualizationComponent } from './energy-mix-visualization.component';
 import { EnergyForecastChartComponent } from './energy-forecast-chart.component';
+import { RegionalEnergyExperienceComponent } from '../explore/regional-energy-experience.component';
+import { DNO_REGION_BY_ID } from '../explore/dno-region-catalog';
 
 const API_TIMEOUT_MS = 25_000;
 const PLANNER_DEBOUNCE_MS = 180;
@@ -51,6 +54,7 @@ interface PlannerRequest {
     EnergyDayCardComponent,
     EnergyMixVisualizationComponent,
     EnergyForecastChartComponent,
+    RegionalEnergyExperienceComponent,
   ],
   templateUrl: './dashboard.component.html',
   styleUrls: ['./dashboard.component.css'],
@@ -58,11 +62,13 @@ interface PlannerRequest {
 export class DashboardComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly changeDetectorRef = inject(ChangeDetectorRef);
+  private readonly injector = inject(Injector);
   private readonly regionSelection = new BehaviorSubject<number | null>(null);
   private readonly retryDailyRequest = new Subject<void>();
   private readonly retryForecastRequest = new Subject<void>();
   private readonly plannerRequests = new Subject<PlannerRequest>();
   private readonly energyApi = inject(EnergyApiService);
+  private readonly route = inject(ActivatedRoute);
   private plannerSelection: PlannerSelection = { regionId: null, hours: 3 };
   private clockTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -77,6 +83,14 @@ export class DashboardComponent implements OnInit {
   plannerState: ResourceState<OptimalWindowResponse> = { kind: 'connecting' };
 
   ngOnInit(): void {
+    const queryRegion = this.route.snapshot.queryParamMap.get('regionId');
+    const requestedRegionId = queryRegion === null ? null : Number(queryRegion);
+    if (Number.isInteger(requestedRegionId) && requestedRegionId !== null && DNO_REGION_BY_ID.has(requestedRegionId)) {
+      this.selectedRegionId = requestedRegionId;
+      this.plannerSelection = { ...this.plannerSelection, regionId: requestedRegionId };
+      this.regionSelection.next(requestedRegionId);
+      this.focusPlannerAfterRender();
+    }
     this.loadRegions();
     this.loadDailyMix();
     this.loadForecast();
@@ -197,6 +211,12 @@ export class DashboardComponent implements OnInit {
     this.fetchRegions();
   }
 
+  planInRegion(regionId: number): void {
+    if (!DNO_REGION_BY_ID.has(regionId)) return;
+    this.selectRegion(regionId);
+    this.focusPlannerAfterRender();
+  }
+
   formatLondonInstant(value: string): string {
     return formatLondonTimestamp(value);
   }
@@ -303,6 +323,18 @@ export class DashboardComponent implements OnInit {
     this.now = Date.now();
     this.changeDetectorRef.markForCheck();
     this.scheduleNextClockRefresh();
+  }
+
+  private focusPlannerAfterRender(): void {
+    afterNextRender(() => {
+      if (typeof document === 'undefined') return;
+      const planner = document.getElementById('planner-panel');
+      if (planner === null) return;
+      const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      planner.scrollIntoView?.({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+      planner.focus({ preventScroll: true });
+    }, { injector: this.injector });
   }
 
   private scheduleNextClockRefresh(): void {

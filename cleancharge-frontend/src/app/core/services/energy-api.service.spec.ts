@@ -3,7 +3,13 @@ import { HttpClientTestingModule, HttpTestingController } from '@angular/common/
 import { firstValueFrom } from 'rxjs';
 
 import { EnergyApiService } from './energy-api.service';
-import { DailyEnergyResponse, EnergyForecastResponse, EnergyRegion, OptimalWindowResponse } from '../models/energy.model';
+import {
+  DailyEnergyResponse,
+  EnergyForecastResponse,
+  EnergyRegion,
+  OptimalWindowResponse,
+  RegionalEnergyForecastBatch,
+} from '../models/energy.model';
 
 describe('EnergyApiService', () => {
   let service: EnergyApiService;
@@ -41,6 +47,15 @@ describe('EnergyApiService', () => {
     expect(request.request.method).toBe('GET');
     expect(request.request.params.has('regionId')).toBe(false);
     request.flush({} as EnergyForecastResponse);
+    await response;
+  });
+
+  it('requests the complete regional forecast batch with one same-origin call', async () => {
+    const response = firstValueFrom(service.getRegionalForecastBatch());
+    const request = http.expectOne('/api/v1/energy/regions/forecast');
+    expect(request.request.method).toBe('GET');
+    expect(request.request.params.keys()).toEqual([]);
+    request.flush({} as RegionalEnergyForecastBatch);
     await response;
   });
 

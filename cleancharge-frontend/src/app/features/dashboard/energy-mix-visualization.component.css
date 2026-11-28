@@ -1,3 +1,8 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
 .mix-visualization {
   display: grid;
   gap: 0.9rem;
