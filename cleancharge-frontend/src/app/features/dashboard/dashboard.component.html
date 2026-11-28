@@ -166,6 +166,7 @@
     <app-charging-planner id="planner-panel" tabindex="-1"
       [hours]="selectedHours"
       [state]="plannerState"
+      [regionId]="selectedRegionId"
       [regionName]="selectedRegionName"
       [now]="now"
       (hoursChange)="onHoursChange($event)"

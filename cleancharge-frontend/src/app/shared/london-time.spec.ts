@@ -1,8 +1,12 @@
 import {
   addCalendarDays,
+  formatLondonClock,
   formatLondonInstant,
   halfHourSnapshotEnd,
+  londonDateBounds,
   londonDateKey,
+  londonDateTimeInputParts,
+  londonWallTimeCandidates,
   nextLondonMidnight,
 } from './london-time';
 
@@ -28,6 +32,33 @@ describe('London time helpers', () => {
     expect(londonDateKey('2025-01-01T23:30:00Z')).toBe('2025-01-01');
     expect(addCalendarDays('2025-03-29', 1)).toBe('2025-03-30');
     expect(addCalendarDays('2025-10-25', 1)).toBe('2025-10-26');
+  });
+
+  it('builds 23-hour and 25-hour London calendar days from local midnights', () => {
+    expect(londonDateBounds('2025-03-30')).toEqual({
+      from: '2025-03-30T00:00:00.000Z', to: '2025-03-30T23:00:00.000Z', elapsedHours: 23,
+    });
+    expect(londonDateBounds('2025-10-26')).toEqual({
+      from: '2025-10-25T23:00:00.000Z', to: '2025-10-27T00:00:00.000Z', elapsedHours: 25,
+    });
+  });
+
+  it('rejects nonexistent spring wall times and returns both autumn occurrences with offsets', () => {
+    expect(londonWallTimeCandidates('2025-03-30', '01:30')).toEqual([]);
+    expect(londonWallTimeCandidates('2025-10-26', '01:30')).toEqual([
+      { instant: '2025-10-26T00:30:00.000Z', offsetLabel: 'BST' },
+      { instant: '2025-10-26T01:30:00.000Z', offsetLabel: 'GMT' },
+    ]);
+    expect(londonWallTimeCandidates('2025-02-30', '12:00')).toEqual([]);
+    expect(londonWallTimeCandidates('2025-01-01', '24:00')).toEqual([]);
+  });
+
+  it('round trips London clock labels with the correct occurrence offset', () => {
+    expect(formatLondonClock('2025-10-26T00:30:00Z')).toBe('01:30 BST');
+    expect(formatLondonClock('2025-10-26T01:30:00Z')).toBe('01:30 GMT');
+    expect(londonDateTimeInputParts('2025-10-26T01:30:00Z')).toEqual({
+      date: '2025-10-26', time: '01:30', offsetLabel: 'GMT',
+    });
   });
 
   it('expires half-hour snapshots at the next exact UTC slot boundary', () => {

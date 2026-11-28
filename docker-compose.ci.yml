@@ -10,6 +10,7 @@ services:
   backend:
     environment:
       CARBON_API_BASE_URL: http://carbon-stub:1080
+      APP_ALLOWED_WRITE_ORIGINS: ${APP_ALLOWED_WRITE_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:4200,http://127.0.0.1:4200}
     depends_on:
       carbon-stub:
         condition: service_started

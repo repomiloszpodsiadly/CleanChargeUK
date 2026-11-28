@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { RouterLink } from '@angular/router';
 
 import { ForecastFreshness, OptimalWindowResponse, ResourceState } from '../../core/models/energy.model';
 import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
@@ -8,13 +9,14 @@ import { formatLondonInstant, halfHourSnapshotEnd, parseLondonInstant } from '..
 @Component({
   selector: 'app-charging-planner',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, RouterLink],
   templateUrl: './charging-planner.component.html',
   styleUrl: './charging-planner.component.css',
 })
 export class ChargingPlannerComponent {
   @Input({ required: true }) hours = 3;
   @Input({ required: true }) state: ResourceState<OptimalWindowResponse> = { kind: 'connecting' };
+  @Input() regionId: number | null = null;
   @Input() regionName = 'Great Britain';
   @Input() now = Date.now();
   @Output() hoursChange = new EventEmitter<number>();
@@ -31,6 +33,33 @@ export class ChargingPlannerComponent {
     if (this.state.kind !== 'ready' || this.state.data.status !== 'NO_WINDOW') return false;
     const snapshotEnd = halfHourSnapshotEnd(this.state.data.asOf);
     return snapshotEnd === null || this.now >= snapshotEnd || this.generationSnapshotExpired;
+  }
+
+  get canBookWindow(): boolean {
+    if (this.state.kind !== 'ready') return false;
+    const data = this.state.data;
+    if (data.status !== 'AVAILABLE' || data.coverageStatus === 'UNAVAILABLE' || this.recommendationExpired
+        || data.regionId !== this.regionId || data.hours !== this.hours
+        || !Number.isInteger(data.hours) || data.hours < 1 || data.hours > 6
+        || data.start === null || data.end === null) return false;
+    const start = parseLondonInstant(data.start);
+    const end = parseLondonInstant(data.end);
+    return start !== null && end !== null && end - start === data.hours * 60 * 60 * 1000;
+  }
+
+  get handoffQueryParams(): Record<string, string | number> {
+    if (!this.canBookWindow || this.state.kind !== 'ready') return {};
+    const data = this.state.data;
+    const params: Record<string, string | number> = {
+      handoff: 'planner',
+      windowStatus: data.status,
+      startAt: new Date(parseLondonInstant(data.start!)!).toISOString(),
+      durationHours: data.hours,
+      coverageStatus: data.coverageStatus,
+      freshness: data.freshness ?? 'UNKNOWN',
+    };
+    if (data.regionId !== null) params['regionId'] = data.regionId;
+    return params;
   }
 
   get refreshRecommended(): boolean {

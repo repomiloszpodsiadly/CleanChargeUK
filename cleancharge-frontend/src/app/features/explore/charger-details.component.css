@@ -1,0 +1,17 @@
+:host { display: block; min-width: 0; }
+.charger-detail { display: grid; gap: .35rem; padding: .9rem; border: 1px solid rgba(45, 212, 191, .35); border-radius: 12px; color: #e6f1f5; background: linear-gradient(145deg, rgba(16, 28, 44, .98), rgba(11, 23, 38, .98)); }
+.charger-detail__heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.charger-detail__eyebrow { display: inline-flex; align-items: center; gap: .4rem; color: #9bb2c1; font-size: .62rem; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; }
+.charger-detail__eyebrow span { width: 7px; height: 7px; border-radius: 50%; background: #2dd4bf; box-shadow: 0 0 10px rgba(45, 212, 191, .6); }
+.charger-detail__source { padding: .2rem .38rem; border: 1px solid rgba(45, 212, 191, .35); border-radius: 999px; color: #73e6d2; font-size: .55rem; font-weight: 800; letter-spacing: .06em; }
+.charger-detail h3 { margin: .1rem 0 0; overflow-wrap: anywhere; font-size: 1rem; letter-spacing: -.025em; }
+.charger-detail__place { margin: 0; color: #9bb2c1; font-size: .68rem; line-height: 1.4; }
+.charger-detail__specs { display: flex; flex-wrap: wrap; gap: .45rem 1rem; margin: .3rem 0 0; }
+.charger-detail__specs div { display: grid; gap: .08rem; }
+.charger-detail__specs dt { color: #849bab; font-size: .56rem; }
+.charger-detail__specs dd { margin: 0; color: #e6f1f5; font-size: .69rem; font-weight: 700; }
+.charger-detail__disclaimer { margin: .2rem 0 0; padding: .4rem .5rem; border-radius: 7px; color: #d7c992; background: rgba(205, 168, 76, .09); font-size: .6rem; line-height: 1.4; }
+.charger-detail__action { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 42px; margin-top: .15rem; padding: .45rem .65rem; border: 1px solid rgba(45, 212, 191, .45); border-radius: 8px; color: #041b17; background: linear-gradient(105deg, #10b981, #2dd4bf); font-size: .68rem; font-weight: 800; text-decoration: none; }
+.charger-detail__action span { font-size: 1rem; }
+.charger-detail__action:hover { filter: brightness(1.08); }
+.charger-detail__action:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }

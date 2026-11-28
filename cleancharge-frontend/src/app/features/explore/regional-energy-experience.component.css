@@ -125,6 +125,13 @@ app-regional-energy-experience .sr-only { position: absolute; width: 1px; height
   app-regional-energy-experience .data-notice { align-items: flex-start; flex-direction: column; }
 }
 
+app-regional-energy-experience .charger-map-toggle {
+  position: absolute; z-index: 3; bottom: .7rem; left: .7rem; display: inline-flex; align-items: center; gap: .4rem;
+  min-height: 40px; padding: .4rem .65rem; border: 1px solid rgba(45, 212, 191, .45); border-radius: 8px;
+  color: #e6f1f5; background: rgba(8, 15, 28, .92); cursor: pointer; font-size: .65rem; font-weight: 750;
+}
+app-regional-energy-experience .charger-map-toggle[aria-pressed="true"] { color: #04251f; background: #2dd4bf; }
+app-regional-energy-experience .charger-map-toggle__dot { width: 9px; height: 9px; border: 2px solid #08251f; border-radius: 50%; background: #2dd4bf; }
 app-regional-energy-experience .map-search { position: relative; margin: .7rem 0 1rem; }
 app-regional-energy-experience .map-search > label { display: block; margin-bottom: .35rem; color: var(--cc-text); font-size: .72rem; font-weight: 700; }
 app-regional-energy-experience .map-search__control { display: flex; align-items: center; gap: .4rem; min-height: 46px; padding: .2rem .25rem .2rem .75rem; border: 1px solid #344d65; border-radius: 10px; background: #091423; }
@@ -165,4 +172,5 @@ app-regional-energy-experience .region-name .region-id { flex: 0 0 auto; }
   app-regional-energy-experience .map-search__control input { font-size: .7rem; }
   app-regional-energy-experience .map-search__results { max-height: 230px; }
   app-regional-energy-experience .locality-picker button { min-height: 42px; }
+  app-regional-energy-experience .charger-map-toggle { bottom: .55rem; left: .55rem; min-height: 42px; }
 }

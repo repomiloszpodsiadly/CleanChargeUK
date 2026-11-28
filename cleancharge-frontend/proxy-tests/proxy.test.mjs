@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { afterEach, test } from 'node:test';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { onRequest } from '../functions/api/[[path]].js';
 import { fileURLToPath } from 'node:url';
 
@@ -88,6 +88,46 @@ test('passes valid canonical Problem Details and preserves multiple cookies and 
   const body = await assertProblem(response, 422, 'INVALID_REQUEST');
   assert.equal(body.traceId, traceId);
   assert.deepEqual(response.headers.getSetCookie(), ['a=1; Path=/; HttpOnly', 'b=2; Path=/; Secure']);
+});
+
+test('preserves booking authentication and conflict statuses without retrying writes', async () => {
+  for (const status of [401, 403, 409]) {
+    let calls = 0;
+    const traceId = `booking-proxy-${status}`;
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(JSON.stringify({
+        type: `urn:cleancharge:problem:booking_${status}`,
+        title: 'Booking request failed',
+        status,
+        detail: 'The booking request was not accepted.',
+        instance: '/api/v1/reservations',
+        code: status === 409 ? 'RESERVATION_CONFLICT' : 'ACCESS_DENIED',
+        traceId,
+      }), {
+        status,
+        headers: { 'content-type': 'application/problem+json', 'x-trace-id': traceId },
+      });
+    };
+
+    const response = await onRequest({
+      request: request('/api/v1/reservations', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-trace-id': traceId },
+        body: '{"chargerId":"demo-london-01","startAt":"2030-01-01T14:15:00Z","durationHours":2}',
+      }),
+      env,
+    });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('x-trace-id'), traceId);
+    const body = await response.json();
+    assert.equal(body.status, status);
+    assert.equal(body.instance, '/api/v1/reservations');
+    assert.equal(body.traceId, traceId);
+    assert.equal(Object.hasOwn(body, 'errorCode'), false);
+    assert.equal(calls, 1, `POST with upstream ${status} must not be retried`);
+  }
 });
 
 test('proxy-generated errors use canonical correlated Problem Details', async () => {
@@ -270,14 +310,16 @@ test('enforces response bounds', async () => {
 });
 
 test('runs the production proxy in local workerd and preserves real Workers cookie fields', async () => {
-  const miniflare = new Miniflare({
-    scriptPath: fileURLToPath(new URL('./workers-runtime-entry.mjs', import.meta.url)),
+  const miniflare = new Miniflare(convertV4MiniflareOptions({
+    name: 'proxy-runtime-test',
+    modules: [
+      { type: 'ESModule', path: fileURLToPath(new URL('./workers-runtime-entry.mjs', import.meta.url)) },
+      { type: 'ESModule', path: fileURLToPath(new URL('../src/proxy/pages-api-proxy.js', import.meta.url)) },
+    ],
     modulesRoot: fileURLToPath(new URL('../', import.meta.url)),
-    modules: true,
-    modulesRules: [{ type: 'ESModule', include: ['**/*.js'] }],
     compatibilityDate: '2026-08-06',
     bindings: { BACKEND_ORIGIN: 'https://backend.example' },
-  });
+  }));
   try {
     const response = await miniflare.dispatchFetch(
       'https://frontend.example/api/v1/items?cursor=a%20b&nested=%252f',
@@ -309,7 +351,7 @@ test('runs the production proxy in local workerd and preserves real Workers cook
     );
     await assertProblem(problemResponse, 422, 'INVALID_REQUEST', '/api/v1/error');
     assert.equal(problemResponse.headers.get('x-trace-id'), 'workers-problem-1234');
-    console.log('Local Workers runtime: Miniflare 4.20260730.0 / workerd 1.20260730.1, compatibility date 2026-08-06');
+    console.log('Local Workers runtime: Miniflare 5.20261127.0-beta / workerd 1.20261127.1, compatibility date 2026-08-06');
   } finally {
     await miniflare.dispose();
   }

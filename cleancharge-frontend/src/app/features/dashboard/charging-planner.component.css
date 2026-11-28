@@ -207,7 +207,11 @@
   overflow-wrap: anywhere;
 }
 
-.planner-result__actions { margin-top: 0.75rem; }
+.planner-result__actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: 0.75rem; }
+.book-window-button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: .5rem .75rem; border: 1px solid rgba(45, 212, 191, .55); border-radius: 9px; color: #032219; background: linear-gradient(105deg, #10b981, #2dd4bf); font-size: .76rem; font-weight: 800; text-decoration: none; }
+.book-window-button:hover { filter: brightness(1.08); }
+.book-window-button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+.handoff-caveat { margin: .6rem 0 0; color: #d6c98e; font-size: .68rem; line-height: 1.45; }
 
 .planner-result__no-window .planner-result__source { margin-bottom: 0.75rem; }
 

@@ -50,7 +50,7 @@
     "angular-eslint": "22.8.0",
     "eslint": "10.15.0",
     "jsdom": "31.0.1",
-    "miniflare": "4.20260730.0",
+    "miniflare": "5.20261127.0-beta",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
     "vitest": "5.1.1"
@@ -58,10 +58,10 @@
   "overrides": {
     "miniflare": {
       "sharp": "0.35.5",
-      "undici": "7.30.1"
+      "undici": "7.30.2"
     }
   },
   "allowScripts": {
-    "workerd@1.20260730.1": true
+    "workerd@1.20261127.1": true
   }
 }

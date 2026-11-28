@@ -85,7 +85,17 @@
       <p class="planner-result__source">{{ state.data.source }} · Snapshot {{ formatLondonInstant(state.data.asOf) }} London time</p>
       <div class="planner-result__actions">
         <button type="button" class="retry-button" (click)="retry.emit()">Refresh planner</button>
+        @if (canBookWindow) {
+          <a class="book-window-button" [routerLink]="['/reservations']" [queryParams]="handoffQueryParams">Book this window</a>
+        }
       </div>
+      @if (canBookWindow && (state.data.coverageStatus === 'PARTIAL' || refreshRecommended)) {
+        <p class="handoff-caveat" role="note">
+          @if (state.data.coverageStatus === 'PARTIAL') { This suggestion uses partial forecast coverage. }
+          @if (refreshRecommended) { The forecast may be stale; availability is checked separately before booking. }
+          This is a grid recommendation, not a charger-specific forecast.
+        </p>
+      }
     }
 
     @if (state.kind === 'ready' && state.data.status === 'AVAILABLE' && recommendationExpired) {
