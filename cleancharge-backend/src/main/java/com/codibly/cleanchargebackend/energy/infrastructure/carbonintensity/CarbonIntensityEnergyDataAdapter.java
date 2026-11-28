@@ -139,6 +139,7 @@ public class CarbonIntensityEnergyDataAdapter implements EnergyDataPort {
         Map<Integer, Set<Instant>> malformedGenerationStarts = new HashMap<>();
         Map<Integer, Set<Instant>> malformedIntensityStarts = new HashMap<>();
         int malformedRows = 0;
+        int structurallyValidDnoRows = 0;
 
         for (JsonNode interval : intervals) {
             Instant start = observedStart(interval).orElse(null);
@@ -183,11 +184,20 @@ public class CarbonIntensityEnergyDataAdapter implements EnergyDataPort {
                 if (intensity != null) metricInterval.set("intensity", intensity);
                 byRegion.computeIfAbsent(id, ignored -> new ArrayList<>()).add(metricInterval);
 
-                if (!hasValidGenerationShape(metricInterval)) {
+                boolean generationUnavailable = isGenerationUnavailable(row);
+                boolean validGeneration = hasValidGenerationPayload(metricInterval);
+                if (!validGeneration) {
                     malformedGenerationStarts.computeIfAbsent(id, ignored -> new HashSet<>()).add(start);
+                    if (!generationUnavailable) malformedRows++;
                 }
-                if (!hasValidIntensityShape(metricInterval)) {
+                boolean intensityUnavailable = isIntensityUnavailable(row);
+                boolean validIntensity = hasValidIntensityShape(metricInterval);
+                if (!validIntensity) {
                     malformedIntensityStarts.computeIfAbsent(id, ignored -> new HashSet<>()).add(start);
+                    if (!intensityUnavailable) malformedRows++;
+                }
+                if ((validGeneration || generationUnavailable) && (validIntensity || intensityUnavailable)) {
+                    structurallyValidDnoRows++;
                 }
             }
         }
@@ -217,6 +227,9 @@ public class CarbonIntensityEnergyDataAdapter implements EnergyDataPort {
         if (malformedRows > 0) {
             metrics.recordRejectedIntervals("regional_batch", malformedRows);
             log.warn("Filtered NESO regional batch response: malformedRows={}, retainedSlots={}", malformedRows, result.size());
+        }
+        if (!intervals.isEmpty() && malformedRows > 0 && result.isEmpty() && structurallyValidDnoRows == 0) {
+            throw invalidResponse("Carbon Intensity returned no usable DNO data in the regional batch");
         }
         return List.copyOf(result);
     }
@@ -313,6 +326,20 @@ public class CarbonIntensityEnergyDataAdapter implements EnergyDataPort {
         return true;
     }
 
+    private boolean hasValidGenerationPayload(JsonNode interval) {
+        try {
+            GenerationSlotMapper.toDomain(generationDto(interval));
+            return true;
+        } catch (JacksonException | IllegalArgumentException exception) {
+            return false;
+        }
+    }
+
+    private boolean isGenerationUnavailable(JsonNode region) {
+        JsonNode generationmix = region == null ? null : region.get("generationmix");
+        return generationmix == null || generationmix.isNull();
+    }
+
     private List<CarbonIntensitySlot> mapIntensity(ArrayNode intervals, Instant from, Instant to, String label) {
         List<JsonNode> nodes = new ArrayList<>(intervals.size());
         intervals.forEach(nodes::add);
@@ -352,6 +379,19 @@ public class CarbonIntensityEnergyDataAdapter implements EnergyDataPort {
         } catch (IllegalArgumentException exception) {
             return false;
         }
+    }
+
+    private boolean isIntensityUnavailable(JsonNode region) {
+        JsonNode intensity = region == null ? null : region.get("intensity");
+        if (intensity == null || intensity.isNull()) return true;
+        if (!intensity.isObject()) return false;
+        JsonNode forecast = intensity.get("forecast");
+        JsonNode actual = intensity.get("actual");
+        return isUnavailableIntensityValue(forecast) && isUnavailableIntensityValue(actual);
+    }
+
+    private boolean isUnavailableIntensityValue(JsonNode value) {
+        return value == null || value.isNull();
     }
 
     private void logFiltered(String label, int rejected, int duplicates, int outside, int retained) {

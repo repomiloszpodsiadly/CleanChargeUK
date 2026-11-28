@@ -116,18 +116,20 @@ public class EnergyForecastCache {
         }
         CacheEntry entry = snapshots.getIfPresent(key);
         Instant now = clock.instant();
+        onInterleavingPoint(key, InterleavingPoint.AFTER_INITIAL_CACHE_LOOKUP);
         metrics.recordCacheLookup(isFresh(entry, now));
         if (isFresh(entry, now)) {
             return project(new RefreshResult(entry, ForecastFreshness.FRESH), projection);
         }
         if (!isStaleEligible(entry, now)) {
-            if (entry != null) snapshots.invalidate(key);
+            if (entry != null) snapshots.asMap().remove(key, entry);
             entry = null;
         }
 
         Flight current = inFlight.get(key);
         if (current != null) {
             metrics.recordSingleFlightJoin();
+            onInterleavingPoint(key, InterleavingPoint.AFTER_SINGLE_FLIGHT_JOIN);
             return await(current, projection);
         }
         if (!inFlightCapacity.tryAcquire()) {
@@ -139,12 +141,14 @@ public class EnergyForecastCache {
         if (current != null) {
             inFlightCapacity.release();
             metrics.recordSingleFlightJoin();
+            onInterleavingPoint(key, InterleavingPoint.AFTER_SINGLE_FLIGHT_JOIN);
             return await(current, projection);
         }
 
-        CacheEntry staleCandidate = entry;
+        onInterleavingPoint(key, InterleavingPoint.AFTER_FLIGHT_PUBLISHED);
         CacheEntry newest = snapshots.getIfPresent(key);
         if (isFresh(newest, clock.instant())) {
+            mine.future.complete(new RefreshResult(newest, ForecastFreshness.FRESH));
             inFlight.remove(key, mine);
             inFlightCapacity.release();
             return project(new RefreshResult(newest, ForecastFreshness.FRESH), projection);
@@ -191,6 +195,7 @@ public class EnergyForecastCache {
         } finally {
             inFlight.remove(key, flight);
             inFlightCapacity.release();
+            onInterleavingPoint(key, InterleavingPoint.AFTER_FLIGHT_CLEANUP);
         }
     }
 
@@ -310,7 +315,7 @@ public class EnergyForecastCache {
         Duration fresh = values.getFreshTtl();
         Duration stale = values.getMaximumStaleAge();
         if (fresh == null || stale == null || fresh.isZero() || fresh.isNegative()
-                || stale.compareTo(fresh) < 0 || stale.compareTo(Duration.ofHours(24)) > 0
+                || stale.compareTo(fresh) < 0 || stale.compareTo(Duration.ofMinutes(60)) > 0
                 || values.getLogicalLoadTimeout() == null || values.getLogicalLoadTimeout().isZero()
                 || values.getLogicalLoadTimeout().isNegative()
                 || values.getLogicalLoadTimeout().compareTo(Duration.ofSeconds(15)) > 0
@@ -378,5 +383,15 @@ public class EnergyForecastCache {
 
     int inFlightCount() {
         return inFlight.size();
+    }
+
+    int availableInFlightPermits() {
+        return inFlightCapacity.availablePermits();
+    }
+
+    void onInterleavingPoint(LoadKey key, InterleavingPoint point) { }
+
+    enum InterleavingPoint {
+        AFTER_INITIAL_CACHE_LOOKUP, AFTER_FLIGHT_PUBLISHED, AFTER_SINGLE_FLIGHT_JOIN, AFTER_FLIGHT_CLEANUP
     }
 }

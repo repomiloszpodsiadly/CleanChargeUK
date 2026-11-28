@@ -305,6 +305,59 @@ class CarbonIntensityEnergyDataAdapterTest {
                 eq("2025-01-01T10:00Z"), eq("2025-01-01T10:30Z"));
     }
 
+    @Test
+    void emptyRegionalBatchIsAValidEmptyProviderResult() {
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn("{\"data\":[]}");
+
+        assertThat(adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30)))).isEmpty();
+    }
+
+    @Test
+    void structurallyValidRegionalBatchWithUnavailableMetricsIsNotAProviderFailure() {
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn("""
+                        {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z","regions":[
+                          {"regionid":1,"generationmix":null,"intensity":{"forecast":null,"actual":null}}
+                        ]}]}
+                        """);
+
+        assertThat(adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30)))).isEmpty();
+    }
+
+    @Test
+    void rejectsWhollyCorruptedNonemptyRegionalBatches() {
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(
+                        "{\"data\":[{\"unexpected\":\"invalid interval\"}]}",
+                        """
+                                {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z",
+                                  "regions":"invalid"}]}
+                                """,
+                        """
+                                {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z","regions":[
+                                  {"regionid":"1","generationmix":[],"intensity":{"forecast":0}}
+                                ]}]}
+                                """,
+                        """
+                                {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z","regions":[
+                                  {"regionid":1,"generationmix":[],"intensity":{"forecast":null,"actual":null}}
+                                ]}]}
+                                """,
+                        """
+                                {"data":[{"from":"2025-01-01T10:00Z","to":"2025-01-01T10:30Z","regions":[
+                                  {"regionid":1,"generationmix":[],"intensity":{"forecast":null,"actual":null}},
+                                  {"regionid":1,"generationmix":[],"intensity":{"forecast":null,"actual":null}}
+                                ]}]}
+                                """);
+
+        for (int response = 0; response < 5; response++) {
+            assertThatThrownBy(() -> adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30))))
+                    .isInstanceOf(DependencyUnavailableException.class)
+                    .hasMessageContaining("no usable DNO data");
+        }
+    }
+
     private static GenerationIntervalDto interval(String from, String to) {
         return new GenerationIntervalDto(from, to, fullMix());
     }

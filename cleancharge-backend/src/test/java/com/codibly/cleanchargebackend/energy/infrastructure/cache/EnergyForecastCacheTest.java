@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
+import java.util.function.BiConsumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -113,11 +114,26 @@ class EnergyForecastCacheTest {
         assertThat(stale.freshness()).isEqualTo(ForecastFreshness.STALE);
         assertThat(stale.generationProvenance().fetchedAt()).isEqualTo(fetchedAt);
         assertThatThrownBy(() -> {
-            clock.set(fetchedAt.plus(Duration.ofMinutes(60)).plusNanos(1));
+            clock.set(fetchedAt.plus(Duration.ofMinutes(60)).plusMillis(1));
             cache.getOrLoad(key, null, clock.instant(), () -> {
                 throw new DependencyUnavailableException("NESO unavailable");
             });
         }).isInstanceOf(DependencyUnavailableException.class);
+    }
+
+    @Test
+    void rejectsMaximumStaleAgeAboveOneHourAndAcceptsShorterConfiguration() {
+        Instant now = Instant.parse("2025-01-01T12:00:00Z");
+        MutableClock clock = new MutableClock(now);
+        EnergyForecastCacheProperties shorter = new EnergyForecastCacheProperties();
+        shorter.setMaximumStaleAge(Duration.ofMinutes(30));
+        cache(clock, shorter);
+
+        EnergyForecastCacheProperties tooLong = new EnergyForecastCacheProperties();
+        tooLong.setMaximumStaleAge(Duration.ofMinutes(60).plusMillis(1));
+        assertThatThrownBy(() -> new EnergyForecastCache(tooLong, clock))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid bounded energy forecast cache configuration");
     }
 
     @Test
@@ -134,6 +150,25 @@ class EnergyForecastCacheTest {
             throw new DependencyUnavailableException("NESO unavailable");
         })).isInstanceOf(DependencyUnavailableException.class)
                 .hasMessageContaining("requested region");
+    }
+
+    @Test
+    void corruptedRegionalRefreshUsesTheEligibleCachedSnapshotAndKeepsItsFetchTime() {
+        Instant fetchedAt = Instant.parse("2025-01-01T12:00:00Z");
+        MutableClock clock = new MutableClock(fetchedAt);
+        EnergyForecastCache cache = cache(clock, new EnergyForecastCacheProperties());
+        LocalDate date = LocalDate.parse("2025-01-01");
+        var key = new EnergyForecastCache.LoadKey(EnergyForecastCache.LoadScope.REGIONAL_BATCH, date);
+        cache.getOrLoad(key, 13, fetchedAt, () -> regionalBatchWithDataOnlyFor(date, fetchedAt, 13));
+
+        clock.set(fetchedAt.plus(Duration.ofMinutes(5)));
+        var stale = cache.getOrLoad(key, 13, clock.instant(), () -> {
+            throw new DependencyUnavailableException("corrupted Carbon Intensity regional batch");
+        });
+
+        assertThat(stale.freshness()).isEqualTo(ForecastFreshness.STALE);
+        assertThat(stale.generationCoverage().validSlots()).isEqualTo(1);
+        assertThat(stale.generationProvenance().fetchedAt()).isEqualTo(fetchedAt);
     }
 
     @Test
@@ -222,6 +257,161 @@ class EnergyForecastCacheTest {
     }
 
     @Test
+    void freshPublicationCompletesAFlightJoinedBetweenItsSecondLookupAndFastReturn() throws Exception {
+        Instant now = Instant.parse("2025-01-01T12:00:00Z");
+        LocalDate date = LocalDate.parse("2025-01-01");
+        var key = nationalKey(date);
+        MutableClock clock = new MutableClock(now);
+        EnergyForecastCacheProperties properties = new EnergyForecastCacheProperties();
+        var registry = new SimpleMeterRegistry();
+        CountDownLatch priorLoadStarted = new CountDownLatch(1);
+        CountDownLatch releasePriorLoad = new CountDownLatch(1);
+        CountDownLatch ownerInitialLookup = new CountDownLatch(1);
+        CountDownLatch releaseOwnerInitialLookup = new CountDownLatch(1);
+        CountDownLatch joinerInitialLookup = new CountDownLatch(1);
+        CountDownLatch releaseJoinerInitialLookup = new CountDownLatch(1);
+        CountDownLatch ownerFlightPublished = new CountDownLatch(1);
+        CountDownLatch releaseOwnerSecondLookup = new CountDownLatch(1);
+        CountDownLatch joinerJoined = new CountDownLatch(1);
+        AtomicInteger loads = new AtomicInteger();
+        EnergyForecastCache cache = cache(clock, properties, new EnergyMetrics(registry), (observedKey, point) -> {
+            if (!key.equals(observedKey)) return;
+            String threadName = Thread.currentThread().getName();
+            if (point == EnergyForecastCache.InterleavingPoint.AFTER_INITIAL_CACHE_LOOKUP) {
+                if (threadName.equals("race-owner")) {
+                    ownerInitialLookup.countDown();
+                    await(releaseOwnerInitialLookup, 10);
+                } else if (threadName.equals("race-joiner")) {
+                    joinerInitialLookup.countDown();
+                    await(releaseJoinerInitialLookup, 10);
+                }
+            } else if (point == EnergyForecastCache.InterleavingPoint.AFTER_FLIGHT_PUBLISHED
+                    && threadName.equals("race-owner")) {
+                ownerFlightPublished.countDown();
+                await(releaseOwnerSecondLookup, 10);
+            } else if (point == EnergyForecastCache.InterleavingPoint.AFTER_SINGLE_FLIGHT_JOIN
+                    && threadName.equals("race-joiner")) {
+                joinerJoined.countDown();
+            }
+        });
+        ExecutorService callers = Executors.newFixedThreadPool(3);
+        try {
+            Future<EnergyForecastSnapshot> prior = callers.submit(() -> {
+                Thread.currentThread().setName("prior-flight");
+                return cache.getOrLoad(key, null, now, () -> {
+                    loads.incrementAndGet();
+                    priorLoadStarted.countDown();
+                    await(releasePriorLoad, 10);
+                    return nationalData(date, now, List.of(slot(now)));
+                });
+            });
+            assertThat(priorLoadStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<EnergyForecastSnapshot> owner = callers.submit(() -> {
+                Thread.currentThread().setName("race-owner");
+                return cache.getOrLoad(key, null, now, () -> {
+                    loads.incrementAndGet();
+                    throw new AssertionError("Fast-return owner must not load after fresh data is published");
+                });
+            });
+            assertThat(ownerInitialLookup.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<EnergyForecastSnapshot> joiner = callers.submit(() -> {
+                Thread.currentThread().setName("race-joiner");
+                return cache.getOrLoad(key, null, now, () -> {
+                    loads.incrementAndGet();
+                    throw new AssertionError("Joined caller must share the already published snapshot");
+                });
+            });
+            assertThat(joinerInitialLookup.await(5, TimeUnit.SECONDS)).isTrue();
+
+            releasePriorLoad.countDown();
+            assertThat(prior.get(5, TimeUnit.SECONDS).freshness()).isEqualTo(ForecastFreshness.FRESH);
+            releaseOwnerInitialLookup.countDown();
+            assertThat(ownerFlightPublished.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseJoinerInitialLookup.countDown();
+            assertThat(joinerJoined.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseOwnerSecondLookup.countDown();
+
+            assertThat(owner.get(5, TimeUnit.SECONDS).generationProvenance().fetchedAt()).isEqualTo(now);
+            assertThat(joiner.get(5, TimeUnit.SECONDS).generationProvenance().fetchedAt()).isEqualTo(now);
+            assertThat(loads).hasValue(1);
+            assertThat(registry.get("cleancharge.energy.cache.singleflight").tag("result", "joined")
+                    .counter().count()).isEqualTo(1);
+            assertThat(cache.inFlightCount()).isZero();
+            assertThat(cache.availableInFlightPermits()).isEqualTo(properties.getMaximumInFlightKeys());
+        } finally {
+            releasePriorLoad.countDown();
+            releaseOwnerInitialLookup.countDown();
+            releaseJoinerInitialLookup.countDown();
+            releaseOwnerSecondLookup.countDown();
+            callers.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiredObservedEntryCannotRemoveANewerConcurrentlyPublishedSnapshot() throws Exception {
+        Instant fetchedAt = Instant.parse("2025-01-01T12:00:00Z");
+        LocalDate date = LocalDate.parse("2025-01-01");
+        var key = nationalKey(date);
+        MutableClock clock = new MutableClock(fetchedAt);
+        EnergyForecastCacheProperties properties = new EnergyForecastCacheProperties();
+        CountDownLatch expiredEntryObserved = new CountDownLatch(1);
+        CountDownLatch releaseExpiredObserver = new CountDownLatch(1);
+        CountDownLatch refreshStarted = new CountDownLatch(1);
+        CountDownLatch releaseRefresh = new CountDownLatch(1);
+        AtomicInteger loads = new AtomicInteger();
+        EnergyForecastCache cache = cache(clock, properties, EnergyMetrics.noop(), (observedKey, point) -> {
+            if (key.equals(observedKey)
+                    && point == EnergyForecastCache.InterleavingPoint.AFTER_INITIAL_CACHE_LOOKUP
+                    && Thread.currentThread().getName().equals("expired-observer")) {
+                expiredEntryObserved.countDown();
+                await(releaseExpiredObserver, 10);
+            }
+        });
+        cache.getOrLoad(key, null, fetchedAt, () -> {
+            loads.incrementAndGet();
+            return nationalData(date, fetchedAt, List.of(slot(fetchedAt)));
+        });
+        clock.set(fetchedAt.plus(Duration.ofMinutes(60)).plusMillis(1));
+
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        try {
+            Future<EnergyForecastSnapshot> observer = callers.submit(() -> {
+                Thread.currentThread().setName("expired-observer");
+                return cache.getOrLoad(key, null, clock.instant(), () -> {
+                    loads.incrementAndGet();
+                    return nationalData(date, clock.instant(), List.of(slotAtNoon(date)));
+                });
+            });
+            assertThat(expiredEntryObserved.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<EnergyForecastSnapshot> publisher = callers.submit(() -> {
+                Thread.currentThread().setName("new-snapshot-publisher");
+                return cache.getOrLoad(key, null, clock.instant(), () -> {
+                    loads.incrementAndGet();
+                    refreshStarted.countDown();
+                    await(releaseRefresh, 10);
+                    return nationalData(date, clock.instant(), List.of(slotAtNoon(date)));
+                });
+            });
+            assertThat(refreshStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseRefresh.countDown();
+            Instant newFetchTime = publisher.get(5, TimeUnit.SECONDS).generationProvenance().fetchedAt();
+            releaseExpiredObserver.countDown();
+
+            assertThat(observer.get(5, TimeUnit.SECONDS).generationProvenance().fetchedAt()).isEqualTo(newFetchTime);
+            assertThat(loads).hasValue(2);
+            assertThat(cache.inFlightCount()).isZero();
+            assertThat(cache.availableInFlightPermits()).isEqualTo(properties.getMaximumInFlightKeys());
+        } finally {
+            releaseExpiredObserver.countDown();
+            releaseRefresh.countDown();
+            callers.shutdownNow();
+        }
+    }
+
+    @Test
     void regionalBatchSnapshotIsReusableByAnySelectedRegionWithoutAnotherFetch() {
         Instant now = Instant.parse("2025-01-01T12:00:00Z");
         MutableClock clock = new MutableClock(now);
@@ -295,11 +485,14 @@ class EnergyForecastCacheTest {
         EnergyForecastCacheProperties properties = new EnergyForecastCacheProperties();
         properties.setMaximumConcurrentLoads(2);
         properties.setMaximumInFlightKeys(8);
-        EnergyForecastCache cache = cache(clock, properties);
         CountDownLatch twoStarted = new CountDownLatch(2);
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger active = new AtomicInteger();
         AtomicInteger maximumActive = new AtomicInteger();
+        CountDownLatch flightsCleaned = new CountDownLatch(5);
+        EnergyForecastCache cache = cache(clock, properties, EnergyMetrics.noop(), (key, point) -> {
+            if (point == EnergyForecastCache.InterleavingPoint.AFTER_FLIGHT_CLEANUP) flightsCleaned.countDown();
+        });
         ExecutorService callers = Executors.newFixedThreadPool(5);
         try {
             List<Future<EnergyForecastSnapshot>> results = IntStream.range(0, 5).mapToObj(index -> {
@@ -317,6 +510,7 @@ class EnergyForecastCacheTest {
             assertThat(maximumActive.get()).isEqualTo(2);
             release.countDown();
             for (Future<EnergyForecastSnapshot> result : results) result.get(3, TimeUnit.SECONDS);
+            assertThat(flightsCleaned.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(maximumActive.get()).isEqualTo(2);
             assertThat(cache.inFlightCount()).isZero();
         } finally {
@@ -367,6 +561,19 @@ class EnergyForecastCacheTest {
     private EnergyForecastCache cache(MutableClock clock, EnergyForecastCacheProperties properties,
                                       EnergyMetrics metrics) {
         EnergyForecastCache cache = new EnergyForecastCache(properties, clock, metrics);
+        caches.add(cache);
+        return cache;
+    }
+
+    private EnergyForecastCache cache(MutableClock clock, EnergyForecastCacheProperties properties,
+                                      EnergyMetrics metrics,
+                                      BiConsumer<EnergyForecastCache.LoadKey, EnergyForecastCache.InterleavingPoint> hook) {
+        EnergyForecastCache cache = new EnergyForecastCache(properties, clock, metrics) {
+            @Override
+            void onInterleavingPoint(LoadKey key, InterleavingPoint point) {
+                hook.accept(key, point);
+            }
+        };
         caches.add(cache);
         return cache;
     }
@@ -430,8 +637,12 @@ class EnergyForecastCacheTest {
     }
 
     private static void await(CountDownLatch latch) {
+        await(latch, 3);
+    }
+
+    private static void await(CountDownLatch latch, long timeoutSeconds) {
         try {
-            if (!latch.await(3, TimeUnit.SECONDS)) throw new AssertionError("Timed out waiting on test latch");
+            if (!latch.await(timeoutSeconds, TimeUnit.SECONDS)) throw new AssertionError("Timed out waiting on test latch");
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new AssertionError("Test loader was interrupted", exception);
