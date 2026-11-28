@@ -502,4 +502,28 @@ describe('DashboardComponent', () => {
     expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
     expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
   });
+
+  it('updates forecast age and expiry locally without polling the API', () => {
+    const dailyCalls = apiMock.getDaily.mock.calls.length;
+    const forecastCalls = apiMock.getForecast.mock.calls.length;
+    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
+
+    vi.advanceTimersByTime(3 * 60 * 1000);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('A refresh is recommended');
+    expect(fixture.nativeElement.textContent).toContain('Fetched 5 minutes ago');
+    expect(fixture.nativeElement.textContent).toContain('Fresh at fetch');
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
+    expect(apiMock.getForecast).toHaveBeenCalledTimes(forecastCalls);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
+
+    vi.advanceTimersByTime(57 * 60 * 1000);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Historical forecast snapshot');
+    expect(fixture.nativeElement.textContent).toContain('not the current grid');
+    expect(fixture.nativeElement.textContent).toContain('This recommendation has expired');
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
+    expect(apiMock.getForecast).toHaveBeenCalledTimes(forecastCalls);
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
+  });
 });

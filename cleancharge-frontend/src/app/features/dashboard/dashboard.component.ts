@@ -22,6 +22,7 @@ import {
   nextLondonMidnight,
   parseLondonInstant,
 } from '../../shared/london-time';
+import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
 import { ChargingPlannerComponent } from './charging-planner.component';
 import { EnergyDayCardComponent } from './energy-day-card.component';
 import { EnergyMixVisualizationComponent } from './energy-mix-visualization.component';
@@ -327,6 +328,20 @@ export class DashboardComponent implements OnInit {
       }
     }
 
+    const forecast = this.forecastData;
+    if (forecast !== null) {
+      for (const fetchedAtValue of [forecast.generation.fetchedAt, forecast.intensity.fetchedAt]) {
+        this.addForecastAgeBoundaries(boundaries, fetchedAtValue);
+      }
+      const timelineEnd = parseLondonInstant(forecast.to);
+      if (timelineEnd !== null && timelineEnd > this.now) boundaries.push(timelineEnd);
+    }
+
+    if (this.plannerState.kind === 'ready') {
+      this.addForecastAgeBoundaries(boundaries, this.plannerState.data.generationProvenance?.fetchedAt ?? null);
+      this.addForecastAgeBoundaries(boundaries, this.plannerState.data.intensityProvenance?.fetchedAt ?? null);
+    }
+
     if (boundaries.length === 0) return;
     const nextBoundary = Math.min(...boundaries);
     this.clockTimer = setTimeout(() => this.refreshLocalClock(), Math.max(1, nextBoundary - this.now));
@@ -335,6 +350,15 @@ export class DashboardComponent implements OnInit {
   private clearClockTimer(): void {
     if (this.clockTimer !== null) clearTimeout(this.clockTimer);
     this.clockTimer = null;
+  }
+
+  private addForecastAgeBoundaries(boundaries: number[], fetchedAtValue: string | null): void {
+    const fetchedAt = fetchedAtValue === null ? null : parseLondonInstant(fetchedAtValue);
+    if (fetchedAt === null) return;
+    const refreshBoundary = fetchedAt + FORECAST_REFRESH_AFTER_MS;
+    const expiryBoundary = fetchedAt + FORECAST_MAXIMUM_AGE_MS + 1;
+    if (refreshBoundary > this.now) boundaries.push(refreshBoundary);
+    if (expiryBoundary > this.now) boundaries.push(expiryBoundary);
   }
 
   private toDailyState(data: DailyEnergyResponse): ResourceState<DailyEnergyResponse> {

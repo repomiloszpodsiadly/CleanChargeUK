@@ -2,7 +2,7 @@
   <header class="forecast-card__header">
     <div>
       <p class="section-eyebrow">Energy outlook</p>
-      <h2 id="forecast-title">Next 48 hours</h2>
+      <h2 id="forecast-title">{{ forecastSnapshotExpired ? 'Historical forecast snapshot' : 'Next 48 hours' }}</h2>
       <p class="forecast-card__description">
         Half-hour clean generation and carbon intensity for {{ regionName }}.
       </p>
@@ -19,7 +19,7 @@
   @if (data; as forecast) {
     <div class="forecast-card__snapshot">
       <span>{{ forecast.source }}</span>
-      <span>Snapshot {{ formatTime(forecast.asOf) }} London time</span>
+      <span>Snapshot as of {{ formatTime(forecast.asOf) }} London time · Original period {{ formatTime(forecast.from) }}–{{ formatTime(forecast.to) }}</span>
     </div>
 
     <div class="forecast-quality" aria-label="Forecast quality by metric">
@@ -29,7 +29,7 @@
           @if (forecast.generation.freshness; as generationFreshness) {
             <span class="quality-badge"
               [class.quality-badge--stale]="generationFreshness === 'STALE'">
-              {{ generationFreshness === 'STALE' ? 'Stale' : 'Fresh' }}
+              {{ freshnessLabel(generationFreshness) }}
             </span>
           }
         </div>
@@ -39,6 +39,7 @@
         </p>
         <p class="forecast-quality__status">{{ forecast.generation.status | lowercase }} coverage</p>
         <p class="forecast-quality__time">{{ formatMetricTime(forecast.generation.fetchedAt) }}</p>
+        <p class="forecast-quality__time">{{ formatMetricAge(forecast.generation.fetchedAt) }}</p>
       </section>
 
       <section class="forecast-quality__metric" aria-labelledby="intensity-quality-title">
@@ -47,7 +48,7 @@
           @if (forecast.intensity.freshness; as intensityFreshness) {
             <span class="quality-badge"
               [class.quality-badge--stale]="intensityFreshness === 'STALE'">
-              {{ intensityFreshness === 'STALE' ? 'Stale' : 'Fresh' }}
+              {{ freshnessLabel(intensityFreshness) }}
             </span>
           }
         </div>
@@ -57,12 +58,23 @@
         </p>
         <p class="forecast-quality__status">{{ forecast.intensity.status | lowercase }} coverage</p>
         <p class="forecast-quality__time">{{ formatMetricTime(forecast.intensity.fetchedAt) }}</p>
+        <p class="forecast-quality__time">{{ formatMetricAge(forecast.intensity.fetchedAt) }}</p>
       </section>
     </div>
 
     @if (forecast.generation.freshness === 'STALE' || forecast.intensity.freshness === 'STALE') {
       <p class="forecast-notice forecast-notice--stale" role="status">
-        Showing the last successful snapshot. The fetch times above are unchanged and show when the data was actually received.
+        The server marked this response stale at fetch time. Showing the last successful snapshot; timestamps above show when the data was received. Refresh the forecast to check for newer data.
+      </p>
+    }
+
+    @if (forecastSnapshotExpired) {
+      <p class="forecast-notice forecast-notice--stale" role="status">
+        This snapshot is older than the 60-minute maximum age or its original forecast period has ended. It is historical reference, not the current grid. Refresh the forecast to check for current data.
+      </p>
+    } @else if (refreshRecommended) {
+      <p class="forecast-notice" role="status">
+        A refresh is recommended. Age is measured from the recorded fetch time; freshness above is the server's status at fetch, not a live check.
       </p>
     }
 
@@ -109,12 +121,12 @@
     @if (chartUnavailable) {
       <p class="forecast-card__chart-note" role="status">
         The interactive chart is unavailable in this browser. The accessible half-hour data table remains available below.
+        <button type="button" class="forecast-card__chart-retry" (click)="retryChart()">Try the chart again</button>
       </p>
-    } @else {
-      <div class="forecast-chart" aria-label="Energy forecast chart">
-        <canvas #chartCanvas aria-hidden="true"></canvas>
-      </div>
     }
+    <div class="forecast-chart" aria-label="Energy forecast chart" [hidden]="chartUnavailable">
+      <canvas #chartCanvas aria-hidden="true"></canvas>
+    </div>
 
     <p class="forecast-card__chart-note">
       London local time · separate scales for clean generation and emissions · missing intervals are shown as gaps.

@@ -198,6 +198,8 @@
   padding: 0.45rem 0.15rem 0;
 }
 
+.forecast-chart[hidden] { display: none; }
+
 .forecast-chart canvas { display: block; width: 100% !important; height: 100% !important; }
 
 .forecast-card__chart-note {
@@ -205,6 +207,18 @@
   color: var(--cc-muted);
   font-size: 0.66rem;
   line-height: 1.5;
+}
+
+.forecast-card__chart-retry {
+  min-height: 40px;
+  margin: 0.4rem 0 0;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid rgba(45, 212, 191, 0.4);
+  border-radius: 8px;
+  color: var(--cc-accent);
+  background: rgba(45, 212, 191, 0.08);
+  cursor: pointer;
+  font: inherit;
 }
 
 .forecast-table-details {

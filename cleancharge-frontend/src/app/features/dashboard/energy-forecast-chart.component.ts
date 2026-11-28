@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { AfterViewChecked, AfterViewInit, Component, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, ViewChild } from '@angular/core';
+import { Component, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, ViewChild } from '@angular/core';
 import type { Chart as ChartInstance, ChartData, ChartOptions, Plugin } from 'chart.js';
 
 import {
@@ -8,6 +8,7 @@ import {
   OptimalWindowResponse,
   ResourceState,
 } from '../../core/models/energy.model';
+import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
 import { formatLondonInstant, parseLondonInstant } from '../../shared/london-time';
 
 type LineValue = number | null;
@@ -19,7 +20,7 @@ type LineValue = number | null;
   templateUrl: './energy-forecast-chart.component.html',
   styleUrl: './energy-forecast-chart.component.css',
 })
-export class EnergyForecastChartComponent implements AfterViewChecked, AfterViewInit, OnChanges, OnDestroy {
+export class EnergyForecastChartComponent implements OnChanges, OnDestroy {
   @Input({ required: true }) state: ResourceState<EnergyForecastResponse> = { kind: 'connecting' };
   @Input({ required: true }) plannerState: ResourceState<OptimalWindowResponse> = { kind: 'connecting' };
   @Input() regionName = 'Great Britain · National';
@@ -28,7 +29,19 @@ export class EnergyForecastChartComponent implements AfterViewChecked, AfterView
   @Input() now = Date.now();
   @Output() retry = new EventEmitter<void>();
 
-  @ViewChild('chartCanvas') private chartCanvas?: ElementRef<HTMLCanvasElement>;
+  private chartCanvasElement: HTMLCanvasElement | null = null;
+
+  @ViewChild('chartCanvas')
+  set chartCanvas(reference: ElementRef<HTMLCanvasElement> | undefined) {
+    const canvas = reference?.nativeElement ?? null;
+    if (canvas === this.chartCanvasElement) return;
+
+    this.chart?.destroy();
+    this.chart = null;
+    this.chartCanvasElement = canvas;
+    this.chartUnavailable = false;
+    if (canvas !== null) void this.createChart(canvas);
+  }
 
   private chart: ChartInstance<'line', LineValue[], string> | null = null;
   private destroyed = false;
@@ -62,9 +75,16 @@ export class EnergyForecastChartComponent implements AfterViewChecked, AfterView
     const recommendation = this.plannerState.data;
     if (recommendation.status !== 'AVAILABLE'
       || recommendation.regionId !== this.regionId
+      || recommendation.regionId !== forecast.regionId
       || recommendation.hours !== this.hours
       || recommendation.start === null
       || recommendation.end === null) return null;
+
+    const generationFetchTime = forecast.generation.fetchedAt;
+    const plannerGenerationFetchTime = recommendation.generationProvenance?.fetchedAt;
+    if (generationFetchTime === null || plannerGenerationFetchTime === undefined
+      || parseLondonInstant(generationFetchTime) === null
+      || generationFetchTime !== plannerGenerationFetchTime || this.forecastSnapshotExpired) return null;
 
     const start = parseLondonInstant(recommendation.start);
     const end = parseLondonInstant(recommendation.end);
@@ -88,19 +108,46 @@ export class EnergyForecastChartComponent implements AfterViewChecked, AfterView
     return value === null ? 'Fetch time unavailable' : `Fetched ${formatLondonInstant(value)} London time`;
   }
 
+  formatMetricAge(value: string | null): string {
+    const fetchedAt = value === null ? null : parseLondonInstant(value);
+    if (fetchedAt === null) return 'Age unavailable';
+    const ageMinutes = Math.max(0, Math.floor((this.now - fetchedAt) / 60_000));
+    if (ageMinutes === 0) return 'Fetched just now';
+    if (ageMinutes < 60) return `Fetched ${ageMinutes} ${ageMinutes === 1 ? 'minute' : 'minutes'} ago`;
+    const ageHours = Math.floor(ageMinutes / 60);
+    const remainingMinutes = ageMinutes % 60;
+    return `Fetched ${ageHours} ${ageHours === 1 ? 'hour' : 'hours'}${remainingMinutes === 0 ? '' : ` ${remainingMinutes} min`} ago`;
+  }
+
+  freshnessLabel(freshness: ForecastMetricMetadata['freshness']): string {
+    if (freshness === 'STALE') return 'Stale at fetch';
+    if (freshness === 'FRESH') return 'Fresh at fetch';
+    return 'Freshness unavailable';
+  }
+
+  get forecastSnapshotExpired(): boolean {
+    const forecast = this.data;
+    if (forecast === null) return false;
+    const timelineEnd = parseLondonInstant(forecast.to);
+    if (timelineEnd !== null && this.now >= timelineEnd) return true;
+    return this.metricExpired(forecast.generation) || this.metricExpired(forecast.intensity);
+  }
+
+  get refreshRecommended(): boolean {
+    const forecast = this.data;
+    if (forecast === null) return false;
+    return this.metricNeedsRefresh(forecast.generation)
+      || this.metricNeedsRefresh(forecast.intensity);
+  }
+
+  retryChart(): void {
+    this.chartUnavailable = false;
+    if (this.chartCanvasElement !== null) void this.createChart(this.chartCanvasElement);
+  }
+
   axisTime(value: string): string {
     const epoch = parseLondonInstant(value);
     return epoch === null ? 'Unknown time' : this.formatAxisTime.format(new Date(epoch));
-  }
-
-  ngAfterViewInit(): void {
-    void this.createChart();
-  }
-
-  ngAfterViewChecked(): void {
-    if (this.chart === null && !this.chartInitializationPending && !this.chartUnavailable) {
-      void this.createChart();
-    }
   }
 
   ngOnChanges(): void {
@@ -113,14 +160,13 @@ export class EnergyForecastChartComponent implements AfterViewChecked, AfterView
     this.chart = null;
   }
 
-  private async createChart(): Promise<void> {
-    const canvas = this.chartCanvas?.nativeElement;
-    if (canvas === undefined || this.chartInitializationPending || this.destroyed || this.chartUnavailable) return;
+  private async createChart(canvas: HTMLCanvasElement): Promise<void> {
+    if (this.chartCanvasElement !== canvas || this.chartInitializationPending || this.destroyed || this.chartUnavailable) return;
     this.chartInitializationPending = true;
 
     try {
       const { default: Chart } = await import('chart.js/auto');
-      if (this.destroyed || this.chartCanvas?.nativeElement !== canvas) return;
+      if (this.destroyed || this.chartCanvasElement !== canvas) return;
 
       const highlightPlugin: Plugin<'line'> = {
       id: 'recommended-window-highlight',
@@ -174,11 +220,28 @@ export class EnergyForecastChartComponent implements AfterViewChecked, AfterView
       this.updateChart();
     } catch {
       // The semantic table remains available if the optional chart chunk cannot load.
+      this.chart?.destroy();
       this.chart = null;
-      this.chartUnavailable = true;
+      if (!this.destroyed && this.chartCanvasElement === canvas) this.chartUnavailable = true;
     } finally {
       this.chartInitializationPending = false;
+      const currentCanvas = this.chartCanvasElement;
+      if (!this.destroyed && this.chart === null && currentCanvas !== null && currentCanvas !== canvas
+        && !this.chartUnavailable) {
+        void this.createChart(currentCanvas);
+      }
     }
+  }
+
+  private metricExpired(metadata: ForecastMetricMetadata): boolean {
+    const fetchedAt = metadata.fetchedAt === null ? null : parseLondonInstant(metadata.fetchedAt);
+    return fetchedAt !== null && this.now - fetchedAt > FORECAST_MAXIMUM_AGE_MS;
+  }
+
+  private metricNeedsRefresh(metadata: ForecastMetricMetadata): boolean {
+    if (metadata.fetchedAt === null) return false;
+    const fetchedAt = parseLondonInstant(metadata.fetchedAt);
+    return fetchedAt !== null && this.now - fetchedAt >= FORECAST_REFRESH_AFTER_MS;
   }
 
   private updateChart(): void {

@@ -41,7 +41,7 @@
           {{ state.data.coveragePercentage | number: '1.0-1' }}%</strong>
         @if (state.data.freshness; as freshness) {
           <span class="planner-result__freshness" [class.planner-result__freshness--stale]="freshness === 'STALE'">
-            {{ freshness === 'STALE' ? 'Stale snapshot' : 'Fresh snapshot' }}
+            {{ freshnessLabel(freshness) }}
           </span>
         }
         @if (state.data.coverageStatus === 'PARTIAL' && state.data.status === 'AVAILABLE') {
@@ -57,16 +57,19 @@
       @if (state.data.generationProvenance || state.data.intensityProvenance) {
         <div class="planner-result__provenance" aria-label="Planner data fetch times">
           @if (state.data.generationProvenance; as generationSource) {
-            <span>Generation fetched {{ formatLondonInstant(generationSource.fetchedAt) }} London time</span>
+            <span>Generation fetched {{ formatLondonInstant(generationSource.fetchedAt) }} London time · {{ formatMetricAge(generationSource.fetchedAt) }}</span>
           } @else {
             <span>Generation fetch time unavailable</span>
           }
           @if (state.data.intensityProvenance; as intensitySource) {
-            <span>Carbon intensity fetched {{ formatLondonInstant(intensitySource.fetchedAt) }} London time</span>
+            <span>Carbon intensity fetched {{ formatLondonInstant(intensitySource.fetchedAt) }} London time · {{ formatMetricAge(intensitySource.fetchedAt) }}</span>
           } @else {
             <span>Carbon intensity fetch time unavailable</span>
           }
         </div>
+      }
+      @if (refreshRecommended && !recommendationExpired && !noWindowExpired) {
+        <p role="status">A refresh is recommended. Freshness is the server's status at fetch time, not a live check.</p>
       }
     }
 

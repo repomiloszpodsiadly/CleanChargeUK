@@ -6,12 +6,14 @@ import { EnergyForecastChartComponent } from './energy-forecast-chart.component'
 vi.mock('chart.js/auto', () => {
   class ChartMock {
     static instances: ChartMock[] = [];
+    element: unknown;
     data: { labels: string[]; datasets: { label: string; data: (number | null)[]; spanGaps?: boolean; yAxisID?: string }[] };
     options: unknown;
     destroyed = false;
     updateCount = 0;
 
-    constructor(_element: unknown, configuration: { data: ChartMock['data']; options: unknown }) {
+    constructor(element: unknown, configuration: { data: ChartMock['data']; options: unknown }) {
+      this.element = element;
       this.data = configuration.data;
       this.options = configuration.options;
       ChartMock.instances.push(this);
@@ -25,8 +27,10 @@ vi.mock('chart.js/auto', () => {
 });
 
 interface TestChart {
+  element: unknown;
   data: { labels: string[]; datasets: { label: string; data: (number | null)[]; spanGaps?: boolean; yAxisID?: string }[] };
   destroyed: boolean;
+  updateCount: number;
 }
 
 describe('EnergyForecastChartComponent', () => {
@@ -118,12 +122,23 @@ describe('EnergyForecastChartComponent', () => {
     expect(table.querySelector('caption')?.textContent).toContain('UTC intervals');
     expect(table.querySelectorAll('th[scope="col"]')).toHaveLength(4);
     expect(fixture.nativeElement.textContent).toContain('Stale');
+    expect(fixture.nativeElement.textContent).toContain('Stale at fetch');
     expect(fixture.nativeElement.textContent).toContain('last successful snapshot');
     expect(fixture.nativeElement.textContent).toContain('Fetched Sun, 26 Oct 2025');
     expect(fixture.nativeElement.textContent).toContain('00:58 BST London time');
   });
 
   it('highlights a recommendation only for the same region, duration and visible future range', () => {
+    expect(component.recommendationRange).toEqual({ startIndex: 1, endIndex: 3 });
+    const plannerResponse = planner();
+    component.plannerState = { kind: 'ready', data: {
+      ...plannerResponse,
+      generationProvenance: { fetchedAt: '2025-10-25T23:57:00Z', publishedAt: null },
+    } };
+    expect(component.recommendationRange).toBeNull();
+    component.plannerState = { kind: 'ready', data: { ...plannerResponse, generationProvenance: null } };
+    expect(component.recommendationRange).toBeNull();
+    component.plannerState = { kind: 'ready', data: plannerResponse };
     expect(component.recommendationRange).toEqual({ startIndex: 1, endIndex: 3 });
     component.regionId = 5;
     expect(component.recommendationRange).toBeNull();
@@ -155,6 +170,86 @@ describe('EnergyForecastChartComponent', () => {
     await vi.waitFor(() => expect(chartMocks.instances).toHaveLength(previousCharts + 1));
     delayedFixture.destroy();
     expect(chartMocks.instances.at(-1)?.destroyed).toBe(true);
+  });
+
+  it('destroys and recreates the chart when the canvas is removed and returned', async () => {
+    const original = chartMocks.instances[0];
+    const originalCanvas = fixture.nativeElement.querySelector('canvas');
+    fixture.componentRef.setInput('state', { kind: 'connecting' });
+    fixture.detectChanges();
+    expect(original.destroyed).toBe(true);
+    expect(fixture.nativeElement.querySelector('canvas')).toBeNull();
+
+    fixture.componentRef.setInput('state', { kind: 'ready', data: forecast() });
+    fixture.detectChanges();
+    const replacementCanvas = fixture.nativeElement.querySelector('canvas');
+    expect(replacementCanvas).not.toBeNull();
+    await vi.waitFor(() => expect(chartMocks.instances).toHaveLength(2));
+    expect(chartMocks.instances[1].element).toBe(replacementCanvas);
+    expect(chartMocks.instances[1].element).not.toBe(originalCanvas);
+  });
+
+  it('updates data on the same canvas without creating a second chart', () => {
+    const chart = chartMocks.instances[0];
+    const canvas = fixture.nativeElement.querySelector('canvas');
+    const originalUpdates = chart.updateCount;
+    fixture.componentRef.setInput('state', { kind: 'ready', data: { ...forecast(), source: 'updated fixture' } });
+    fixture.detectChanges();
+
+    expect(chartMocks.instances).toHaveLength(1);
+    expect(chart.element).toBe(canvas);
+    expect(chart.updateCount).toBeGreaterThan(originalUpdates);
+  });
+
+  it('retries after the canvas is removed while Chart.js is still loading', async () => {
+    const pendingFixture = TestBed.createComponent(EnergyForecastChartComponent);
+    pendingFixture.componentInstance.state = { kind: 'ready', data: forecast() };
+    pendingFixture.componentInstance.plannerState = { kind: 'ready', data: planner() };
+    pendingFixture.componentInstance.regionId = 13;
+    pendingFixture.componentInstance.hours = 1;
+    pendingFixture.componentInstance.now = Date.parse(from);
+    const previousCharts = chartMocks.instances.length;
+    pendingFixture.detectChanges();
+    pendingFixture.componentRef.setInput('state', { kind: 'connecting' });
+    pendingFixture.detectChanges();
+    pendingFixture.componentRef.setInput('state', { kind: 'ready', data: forecast() });
+    pendingFixture.detectChanges();
+
+    const currentCanvas = pendingFixture.nativeElement.querySelector('canvas');
+    await vi.waitFor(() => expect(chartMocks.instances).toHaveLength(previousCharts + 1));
+    expect(chartMocks.instances.at(-1)?.element).toBe(currentCanvas);
+    pendingFixture.destroy();
+    expect(chartMocks.instances.at(-1)?.destroyed).toBe(true);
+  });
+
+  it('shows refresh and historical states from local age without relabeling server freshness', () => {
+    const freshAtFetch = forecast();
+    freshAtFetch.generation.freshness = 'FRESH';
+    freshAtFetch.intensity.freshness = 'FRESH';
+    fixture.componentRef.setInput('state', { kind: 'ready', data: freshAtFetch });
+    fixture.componentRef.setInput('now', Date.parse('2025-10-26T00:03:00Z'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Fresh at fetch');
+    expect(fixture.nativeElement.textContent).toContain('Fetched 5 minutes ago');
+    expect(fixture.nativeElement.textContent).toContain('A refresh is recommended');
+
+    const boundaryForecast = forecast();
+    boundaryForecast.generation.freshness = 'FRESH';
+    boundaryForecast.intensity.freshness = 'FRESH';
+    boundaryForecast.intensity.fetchedAt = boundaryForecast.generation.fetchedAt;
+    fixture.componentRef.setInput('state', { kind: 'ready', data: boundaryForecast });
+    fixture.componentRef.setInput('now', Date.parse('2025-10-26T00:58:00Z'));
+    fixture.detectChanges();
+    expect(component.forecastSnapshotExpired).toBe(false);
+    fixture.componentRef.setInput('now', Date.parse('2025-10-26T00:58:00.001Z'));
+    fixture.detectChanges();
+    expect(component.forecastSnapshotExpired).toBe(true);
+
+    fixture.componentRef.setInput('now', Date.parse('2025-10-26T01:00:00Z'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Historical forecast snapshot');
+    expect(fixture.nativeElement.textContent).toContain('not the current grid');
+    expect(component.recommendationRange).toBeNull();
   });
 
   it('destroys the chart when its dashboard component is removed', () => {
