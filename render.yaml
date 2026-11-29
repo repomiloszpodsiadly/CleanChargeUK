@@ -2,7 +2,7 @@ services:
   - type: web
     name: cleancharge-backend
     runtime: docker
-    plan: free
+    plan: 0.5c-512mb
     region: frankfurt
     branch: master
     autoDeployTrigger: "off"
