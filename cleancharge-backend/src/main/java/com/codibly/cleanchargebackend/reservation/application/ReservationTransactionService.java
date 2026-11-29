@@ -82,6 +82,13 @@ public class ReservationTransactionService {
         return reservation;
     }
 
+    @Transactional
+    public void delete(DemoUserPrincipal owner, UUID reservationId) {
+        lockOwner(owner.userId());
+        reservationRepository.findByIdAndOwnerIdForUpdate(reservationId, owner.userId())
+                .ifPresent(reservationRepository::delete);
+    }
+
     @Transactional(readOnly = true)
     public Page<ReservationEntity> findOwnerReservations(
             DemoUserPrincipal owner,

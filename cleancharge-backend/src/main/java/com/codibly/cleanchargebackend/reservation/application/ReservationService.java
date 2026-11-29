@@ -86,6 +86,17 @@ public class ReservationService {
         }
     }
 
+    public void delete(DemoUserPrincipal owner, UUID reservationId) {
+        try {
+            transactionService.delete(owner, reservationId);
+        } catch (RuntimeException failure) {
+            if (isDatabaseUnavailable(failure)) {
+                throw new ReservationUnavailableException(failure);
+            }
+            throw failure;
+        }
+    }
+
     public Page<ReservationEntity> findReservations(
             DemoUserPrincipal owner,
             int page,

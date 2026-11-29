@@ -70,6 +70,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/reservations").authenticated()
                         .requestMatchers(HttpMethod.POST,
                                 "/api/v1/reservations", "/api/v1/reservations/*/cancel").authenticated()
+                        .requestMatchers(HttpMethod.DELETE, "/api/v1/reservations/*").authenticated()
                         .anyRequest().denyAll()
                 )
                 .exceptionHandling(errors -> errors
