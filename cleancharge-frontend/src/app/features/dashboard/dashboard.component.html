@@ -1,87 +1,8 @@
-<section class="overview" aria-labelledby="overview-title">
-  <header class="overview__hero">
-    <div class="overview__intro">
-      <p class="overview__eyebrow"><span aria-hidden="true">●</span> Energy transition dashboard</p>
-      <h1 id="overview-title">Charge when the grid is cleaner.</h1>
-      <p class="overview__subtitle">
-        See generation coverage across three London dates and find a continuous charging window in the next 48 hours.
-      </p>
-    </div>
-
-    <div class="region-control">
-      <label for="energy-region">Grid region</label>
-      <select id="energy-region" [value]="selectedRegionId ?? 'national'" [disabled]="regionsLoading"
-        (change)="onRegionChange($event)">
-        <option value="national">Great Britain · National</option>
-        @for (region of regions; track region.id) {
-          <option [value]="region.id">{{ region.name }}</option>
-        }
-      </select>
-      @if (regionsLoading) {
-        <span class="region-control__hint" role="status">Loading region list…</span>
-      }
-      @if (regionError) {
-        <span class="region-control__error" role="alert">
-          {{ regionError }}
-          <button type="button" class="text-button" (click)="retryRegions()">Retry</button>
-        </span>
-      }
-    </div>
-  </header>
-
-  <section class="current-card" aria-labelledby="current-title">
-    <div class="current-card__heading">
-      <div>
-        <p class="section-eyebrow">
-          {{ currentSnapshotExpired ? 'Historical half-hour snapshot' : 'Current half-hour snapshot' }}
-        </p>
-        <h2 id="current-title">{{ selectedRegionName }}</h2>
-      </div>
-      @if (dailyData; as currentData) {
-        <span class="source-stamp">
-          {{ currentData.source }} · Snapshot {{ formatLondonInstant(currentData.asOf) }} London time
-        </span>
-      }
-    </div>
-
-    @if (currentSnapshotExpired) {
-      <p class="state-message state-message--partial" role="status">
-        This half-hour has ended. The values below are the last available snapshot, not the current grid mix.
-      </p>
-    }
-
-    @if (dailyData?.freshness === 'STALE') {
-      <p class="state-message state-message--partial" role="status">
-        Showing the last successful energy snapshot. Its original fetch time is retained.
-      </p>
-    }
-
-    @if (dailyData?.currentStatus === 'COMPLETE') {
-      <div class="current-card__mix">
-        <div class="current-card__clean">
-          <span>Clean generation</span>
-          <strong>{{ dailyData?.currentCleanEnergyPercentage | number: '1.0-1' }}<small>%</small></strong>
-        </div>
-        <app-energy-mix-visualization [shares]="dailyData?.currentMix ?? []"></app-energy-mix-visualization>
-      </div>
-    } @else {
-      @if (dailyState.kind === 'connecting' || dailyState.kind === 'loading') {
-        <p class="current-card__empty" role="status">Connecting to the energy data provider…</p>
-      }
-      @if (dailyData?.currentStatus === 'UNAVAILABLE') {
-        <p class="current-card__empty">
-          No valid mix for the half-hour containing this snapshot. A neighboring interval is not substituted.
-        </p>
-      }
-      @if (dailyData?.currentStatus === 'PARTIAL') {
-        <p class="current-card__empty" role="status">
-          The snapshot does not contain a complete half-hour mix, so no clean share is shown.
-        </p>
-      }
-    }
-  </section>
-
-  <app-regional-energy-experience (planInRegion)="planInRegion($event)"></app-regional-energy-experience>
+<section class="overview">
+  <app-regional-energy-experience
+    (regionSelected)="selectRegion($event)"
+    (planInRegion)="planInRegion($event)">
+  </app-regional-energy-experience>
 
   <section class="daily-section" aria-labelledby="daily-title">
     <header class="section-heading">
@@ -135,19 +56,13 @@
     }
     @if (dailyState.kind === 'empty') {
       <div class="state-message state-message--empty" role="status">
-        No daily generation intervals are available for this request. Current-slot data, if present, is shown separately above.
+        No daily generation intervals are available for these dates.
       </div>
     }
-    @if (dailyState.kind === 'partial') {
-      <div class="state-message state-message--partial" role="status">
-        Some dates have incomplete provider coverage. Compare those days with care; missing slots are not estimated.
-      </div>
-    }
-
     @if (dailyData) {
       <div class="day-grid">
         @for (date of displayDates; track date) {
-          <app-energy-day-card [date]="date" [day]="dayForDate(date)"></app-energy-day-card>
+          <app-energy-day-card [date]="date" [day]="dayForDate(date)" [regionName]="selectedRegionName"></app-energy-day-card>
         }
       </div>
     }

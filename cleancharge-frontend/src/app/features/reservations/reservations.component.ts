@@ -125,7 +125,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     if (handoff === null) return null;
     if (this.plannerHandoffError) return this.plannerHandoffError;
     if (this.noChargerInPlannerRegion) {
-      return `No active demo charger is listed for ${handoff.scopeLabel}. Choose another charger; the suggested time remains editable.`;
+      return `No active charger is listed for ${handoff.scopeLabel}. Choose another charger; the suggested time remains editable.`;
     }
     if (handoff.regionId === null) {
       return 'This suggestion uses the Great Britain national grid forecast. It is not a local or charger-specific forecast.';
@@ -164,16 +164,6 @@ export class ReservationsComponent implements OnInit, OnDestroy {
 
   get uncertainCancelNeedsAcknowledgement(): boolean {
     return this.uncertainCancelId !== null && this.uncertainCancelOwnerGeneration !== this.ownerGeneration;
-  }
-
-  get sessionExpiryAt(): string | null {
-    const value = this.session.expiresAt;
-    return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
-  }
-
-  get selectedBookingOutlivesSession(): boolean {
-    const expiry = this.sessionExpiryAt;
-    return expiry !== null && this.selectedEndAt !== null && Date.parse(this.selectedEndAt) > Date.parse(expiry);
   }
 
   get calendarSlots(): readonly CalendarSlot[] {
@@ -245,7 +235,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
       },
     });
     this.session.bootstrap().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      error: () => { this.sessionError = 'The anonymous booking session could not be started. Retry when the service is available.'; },
+      error: () => { this.sessionError = 'The booking session could not be started. Retry when the service is available.'; },
     });
   }
 
@@ -276,7 +266,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     const request$ = this.sessionState === 'expired' ? this.session.recoverExpiredSession() : this.session.retryBootstrap();
     this.sessionError = null;
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      error: () => { this.sessionError = 'The anonymous session could not be established. Please retry.'; },
+      error: () => { this.sessionError = 'The booking session could not be established. Please retry.'; },
     });
   }
 
@@ -386,7 +376,12 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   }
 
   chargerName(chargerId: string): string {
-    return this.chargers.find((charger) => charger.id === chargerId)?.name ?? chargerId;
+    const name = this.chargers.find((charger) => charger.id === chargerId)?.name ?? chargerId;
+    return this.displayChargerName(name);
+  }
+
+  displayChargerName(name: string): string {
+    return name.replace(/\bDemo\b\s*/gi, '').replace(/\s+/g, ' ').trim();
   }
 
   slotLabel(state: SlotState): string {
@@ -454,7 +449,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   reconcileUnknownCreate(): void {
     if (!this.uncertainCreate) return;
     if (this.uncertainCreateNeedsAcknowledgement || this.sessionState !== 'ready') {
-      this.createMessage = 'The original browser session is no longer available. This request cannot be checked under a different identity; acknowledge the unknown result before making another booking.';
+      this.createMessage = 'The original booking session is no longer available. Acknowledge the unknown result before making another booking.';
       this.createMessageKind = 'warning';
       return;
     }
@@ -918,7 +913,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
       return;
     }
     if (isHttpStatus(error, 429)) {
-      this.createMessage = 'This anonymous session has reached its reservation limit. Cancel an upcoming reservation or try later.';
+      this.createMessage = 'The reservation limit has been reached. Cancel an upcoming reservation or try later.';
       this.createMessageKind = 'error';
       return;
     }
@@ -953,14 +948,14 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     if (this.activeCreateMutation?.ownerGeneration === lostOwnerGeneration) {
       this.uncertainCreate = this.activeCreateMutation.request;
       this.uncertainCreateOwnerGeneration = lostOwnerGeneration;
-      this.createMessage = 'The booking result is unknown because this browser session changed while the request was pending. Acknowledge the unresolved result before another booking.';
+      this.createMessage = 'The booking result is unknown because the session changed while the request was pending. Acknowledge the unresolved result before another booking.';
       this.createMessageKind = 'warning';
     }
     if (this.activeCancelMutation?.ownerGeneration === lostOwnerGeneration) {
       this.uncertainCancelId = this.activeCancelMutation.reservationId;
       this.uncertainCancelOwnerGeneration = lostOwnerGeneration;
       this.cancelUncertain = true;
-      this.cancelMessage = 'The cancellation result is unknown because this browser session changed while the request was pending. Acknowledge before cancelling another reservation.';
+      this.cancelMessage = 'The cancellation result is unknown because the session changed while the request was pending. Acknowledge before cancelling another reservation.';
     }
     this.activeCreateMutation = null;
     this.activeCancelMutation = null;
@@ -984,7 +979,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     this.cancelTarget = null;
     this.savedButHistoryStale = false;
     if (this.uncertainCreate !== null) {
-      this.createMessage = 'A previous booking result is unresolved and belongs to an earlier browser session. It cannot be checked under this identity; acknowledge before booking again.';
+      this.createMessage = 'A previous booking result is unresolved and belongs to an earlier session. Acknowledge before booking again.';
       this.createMessageKind = 'warning';
     } else {
       this.createMessage = null;
@@ -992,7 +987,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     }
     if (this.uncertainCancelId !== null) {
       this.cancelUncertain = true;
-      this.cancelMessage = 'A previous cancellation result is unresolved and belongs to an earlier browser session. It cannot be checked under this identity; acknowledge before cancelling again.';
+      this.cancelMessage = 'A previous cancellation result is unresolved and belongs to an earlier session. Acknowledge before cancelling again.';
     } else {
       this.cancelUncertain = false;
       this.cancelMessage = null;

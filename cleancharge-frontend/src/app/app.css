@@ -76,24 +76,6 @@
   color: var(--cc-accent);
 }
 
-.app-shell__context {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  color: var(--cc-muted);
-  font-size: 0.8rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.app-shell__pulse {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--cc-primary);
-  box-shadow: 0 0 12px rgba(16, 185, 129, 0.6);
-}
-
 .app-shell__main {
   flex: 1;
   width: 100%;
@@ -120,10 +102,6 @@
     padding-block: 0.5rem;
   }
 
-  .app-shell__context {
-    display: none;
-  }
-
   .app-shell__nav {
     width: 100%;
     justify-content: space-between;
@@ -146,10 +124,6 @@
     padding-block: 0.45rem;
   }
 
-  .app-shell__context {
-    display: none;
-  }
-
   .app-shell__nav {
     width: 100%;
     justify-content: space-between;
@@ -158,9 +132,11 @@
 
   .app-shell__nav a {
     min-height: 40px;
+    min-width: 0;
     flex: 1;
     justify-content: center;
     padding: 0.4rem 0.28rem;
-    font-size: 0.66rem;
+    font-size: 0.74rem;
+    line-height: 1.2;
   }
 }

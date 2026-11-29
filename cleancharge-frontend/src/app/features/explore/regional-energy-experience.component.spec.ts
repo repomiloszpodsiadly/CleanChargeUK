@@ -136,11 +136,11 @@ describe('RegionalEnergyExperienceComponent', () => {
       regionId,
       generation: {
         expectedSlots: 2, validSlots: 2, coveragePercentage: 100, status: 'COMPLETE' as const,
-        fetchedAt: iso(firstSlot - slotMs), publishedAt: null, freshness: 'FRESH' as const,
+        fetchedAt: iso(Date.now()), publishedAt: null, freshness: 'FRESH' as const,
       },
       intensity: {
         expectedSlots: 2, validSlots: 2, coveragePercentage: 100, status: 'COMPLETE' as const,
-        fetchedAt: iso(firstSlot - slotMs), publishedAt: null, freshness: 'FRESH' as const,
+        fetchedAt: iso(Date.now()), publishedAt: null, freshness: 'FRESH' as const,
       },
       slots: [
         { cleanEnergyPercentage: 0, carbonIntensity: { forecast: 0, actual: null, unit: 'gCO2/kWh' as const } },
@@ -266,54 +266,73 @@ describe('RegionalEnergyExperienceComponent', () => {
     expect(londonButton.getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('keeps the station list usable without WebGL and retries a failed catalogue independently', async () => {
+  it('keeps region selection available without WebGL and retries charger locations independently', async () => {
     chargerCatalog.error(new Error('temporary catalogue outage'));
     await vi.waitFor(() => expect(fixture.componentInstance.chargerState).toBe('error'));
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Regional energy and the planner still work');
+    expect(fixture.nativeElement.textContent).toContain('Charger locations could not be loaded.');
     expect(fixture.componentInstance.state.kind).not.toBe('error');
+    expect(fixture.nativeElement.querySelector('app-charger-discovery')).toBeNull();
 
-    (fixture.nativeElement.querySelector('.charger-notice--error .inline-action') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('.data-notice--error .inline-action') as HTMLButtonElement).click();
     chargerRetry.next(chargerFixture());
     fixture.detectChanges();
-    expect(fixture.nativeElement.querySelectorAll('.charger-row')).toHaveLength(3);
-    const london = [...fixture.nativeElement.querySelectorAll('.charger-row')]
-      .find((button: HTMLButtonElement) => button.textContent?.includes('Demo London')) as HTMLButtonElement;
-    london.click();
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('.charger-detail')?.textContent).toContain('London');
-    expect(fixture.nativeElement.querySelector('.charger-detail__action')?.getAttribute('href'))
-      .toBe('/reservations?chargerId=demo-london-01');
-    expect(fixture.nativeElement.textContent).toContain('physical charging or payment');
+    expect(fixture.componentInstance.chargerState).toBe('ready');
+    expect(fixture.nativeElement.querySelector('.charger-map-toggle')?.textContent).toContain('Show charger locations');
+    expect(fixture.nativeElement.querySelector('.data-notice--error')).toBeNull();
   });
 
-  it('filters the local catalogue, clears incompatible selection, and performs no extra API requests', async () => {
+  it('selects the exact map region and preserves the chosen half-hour', async () => {
+    const map = await createInteractiveMap();
     const energyApi = TestBed.inject(EnergyApiService) as unknown as { getRegionalForecastBatch: ReturnType<typeof vi.fn> };
-    expect(chargingApi.getChargers).toHaveBeenCalledTimes(1);
-    chargerCatalog.next(chargerFixture());
+    store.selectSlot(1);
     fixture.detectChanges();
-    expect(fixture.nativeElement.querySelectorAll('.charger-row')).toHaveLength(3);
+    const chosenTime = store.selection.slotTimestamp;
 
-    const search = fixture.nativeElement.querySelector('.charger-filters input') as HTMLInputElement;
-    search.value = 'london';
-    search.dispatchEvent(new Event('input'));
+    clickRegion(map, 6);
     fixture.detectChanges();
-    expect(fixture.nativeElement.querySelectorAll('.charger-row')).toHaveLength(1);
-    (fixture.nativeElement.querySelector('.charger-row') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    expect(fixture.componentInstance.selectedChargerId).toBe('demo-london-01');
-    expect(store.selection.regionId).toBe(13);
 
-    search.value = 'edinburgh';
-    search.dispatchEvent(new Event('input'));
+    expect(store.selection).toMatchObject({ regionId: 6, cityKey: null, slotTimestamp: chosenTime });
+    expect(energyApi.getRegionalForecastBatch).toHaveBeenCalledTimes(1);
+    expect(fixture.nativeElement.querySelector('#selected-region-title')?.textContent).toContain('North Wales');
+  });
+
+  it('keeps the title above map controls and places attribution within the map frame', () => {
+    expect(fixture.nativeElement.querySelector('#overview-title')?.textContent).toBe('Charge when the grid is cleaner.');
+    const intro = fixture.nativeElement.querySelector('.experience-intro');
+    expect(intro?.querySelector('.experience-header')).not.toBeNull();
+    expect(intro?.querySelector('.metric-row')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.experience-subtitle')?.textContent).toContain('next 48 hours');
+    expect(fixture.nativeElement.querySelector('.metric-scope')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Generation mix by source');
+    expect(fixture.nativeElement.textContent).not.toContain('Forecast carbon intensity');
+    expect(fixture.nativeElement.querySelector('.map-attribution')?.closest('.map-frame')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.map-caption')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.time-machine')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#forecast-time')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Time machine');
+    expect(fixture.nativeElement.querySelector('app-charger-discovery')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Demo charging stations');
+  });
+
+  it('keeps the selected-region panel focused on its metric and coverage', async () => {
+    await vi.waitFor(() => expect(fixture.componentInstance.data).not.toBeNull());
     fixture.detectChanges();
-    expect(fixture.componentInstance.selectedChargerId).toBeNull();
-    expect(fixture.nativeElement.querySelectorAll('.charger-row')).toHaveLength(1);
+    const detail = fixture.nativeElement.querySelector('.selected-detail') as HTMLElement;
+    expect(detail.querySelectorAll('.secondary-value')).toHaveLength(0);
+    expect(detail.textContent).toContain('Generation coverage');
+    expect(detail.textContent).not.toContain('Upstream metric snapshot');
+    expect(detail.textContent).not.toContain('Upstream metric fetched');
+    expect(detail.textContent).not.toContain('Opens the existing forecast planner');
 
     fixture.componentInstance.selectMetric('intensity');
-    fixture.componentInstance.moveSlot(1);
-    expect(chargingApi.getChargers).toHaveBeenCalledTimes(1);
-    expect(energyApi.getRegionalForecastBatch).toHaveBeenCalledTimes(1);
+    fixture.detectChanges();
+
+    expect(detail.querySelector('.metric-name')?.textContent).toContain('Carbon intensity forecast');
+    expect(detail.textContent).toContain('Intensity coverage');
+    expect(detail.textContent).not.toContain('Upstream metric snapshot');
+    expect(detail.textContent).not.toContain('Upstream metric fetched');
+    expect(detail.textContent).not.toContain('Opens the existing forecast planner');
   });
 
   it('installs station markers when the map is ready before the catalogue and uses exact API coordinates', async () => {
@@ -377,7 +396,7 @@ describe('RegionalEnergyExperienceComponent', () => {
     expect(secondMap.removed).toBe(true);
   });
 
-  it('keeps metric and time controls local and sends the selected region to the planner action', async () => {
+  it('keeps metric selection local and sends the selected region to the planner action', async () => {
     await vi.waitFor(() => expect(fixture.nativeElement.querySelectorAll('button.region-row')).toHaveLength(14));
     const api = TestBed.inject(EnergyApiService) as unknown as { getRegionalForecastBatch: ReturnType<typeof vi.fn> };
     const rowSeven = [...fixture.nativeElement.querySelectorAll('button.region-row')]
@@ -388,9 +407,7 @@ describe('RegionalEnergyExperienceComponent', () => {
     const intensityButton = [...fixture.nativeElement.querySelectorAll('.metric-switch button')]
       .find((button: HTMLButtonElement) => button.textContent.includes('Carbon intensity')) as HTMLButtonElement;
     intensityButton.click();
-    const slider = fixture.nativeElement.querySelector('#forecast-time') as HTMLInputElement;
-    slider.value = '1';
-    slider.dispatchEvent(new Event('input'));
+    store.selectSlot(1);
     fixture.detectChanges();
 
     const plan = vi.fn();
@@ -420,7 +437,9 @@ describe('RegionalEnergyExperienceComponent', () => {
     expect(map.sources.has('cleancharge-selected-city')).toBe(true);
 
     fixture.componentInstance.selectMetric('intensity');
+    fixture.detectChanges();
     expect(map.paintUpdates.at(-1)).toMatchObject({ layerId: 'cleancharge-dno-fill', property: 'fill-color' });
+    expect(fixture.nativeElement.textContent).not.toContain('Forecast carbon intensity');
 
     const input = fixture.nativeElement.querySelector('#dno-local-search') as HTMLInputElement;
     input.value = 'Hull';
@@ -449,7 +468,7 @@ describe('RegionalEnergyExperienceComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('North Wales, Merseyside and Cheshire');
   });
 
-  it('dismisses popup at freshness, slot-end and expiry boundaries while keeping zero explicitly historical', async () => {
+  it('dismisses popup when its snapshot ages and keeps expired zero values historical', async () => {
     const map = await createInteractiveMap();
     startControlledClock();
     loadSnapshotWithAges(FORECAST_REFRESH_AFTER_MS - 500, FORECAST_REFRESH_AFTER_MS - 500);
@@ -468,28 +487,47 @@ describe('RegionalEnergyExperienceComponent', () => {
     expect(fixture.componentInstance.selectedMetricAgeStatus).toBe('refresh');
     expect(fixture.componentInstance.currentMetricValue).toBe(0);
 
-    clickRegion(map, 13);
-    const refreshPopup = mapMockState.popups.at(-1)!;
     const slotBoundary = firstSlot + slotMs + 1;
     await vi.advanceTimersByTimeAsync(slotBoundary - Date.now());
     fixture.detectChanges();
-    expect(refreshPopup.removed).toBe(true);
-    expect(mapMockState.popups).toHaveLength(2);
     expect(fixture.componentInstance.selectedSlotHasEnded).toBe(true);
 
-    clickRegion(map, 13);
-    const historicalPopup = mapMockState.popups.at(-1)!;
-    expect(historicalPopup.text).toContain('Historical interval');
     const expiryBoundary = firstSlot - (FORECAST_REFRESH_AFTER_MS - 500)
       + FORECAST_MAXIMUM_AGE_MS + 1;
     await vi.advanceTimersByTimeAsync(expiryBoundary - Date.now());
     fixture.detectChanges();
-    expect(historicalPopup.removed).toBe(true);
-    expect(mapMockState.popups).toHaveLength(3);
+    expect(mapMockState.popups).toHaveLength(1);
     expect(fixture.componentInstance.currentMetricValue).toBeNull();
     expect(fixture.componentInstance.expiredMetricValue).toBe(0);
     expect(fixture.nativeElement.querySelector('.selected-detail').textContent)
       .toContain('Expired snapshot historical value 0.0%');
+  });
+
+  it('refreshes a stale regional snapshot when a map region is selected', async () => {
+    const map = await createInteractiveMap();
+    const selectedRegions: number[] = [];
+    fixture.componentInstance.regionSelected.subscribe((regionId) => selectedRegions.push(regionId));
+    startControlledClock();
+    loadSnapshotWithAges(FORECAST_REFRESH_AFTER_MS, FORECAST_REFRESH_AFTER_MS + 1_000);
+    expect(fixture.componentInstance.selectedMetricAgeStatus).toBe('refresh');
+    expect(fixture.componentInstance.selectedIntensityAgeStatus).toBe('refresh');
+    expect(fixture.componentInstance.regionValues.find((region) => region.id === 13)?.display).toContain('Refresh');
+    expect(fixture.nativeElement.textContent).not.toContain('At least one regional value needs refreshing');
+    expect(fixture.nativeElement.textContent).not.toContain('Refresh recommended; upstream data may be stale.');
+    expect(fixture.nativeElement.textContent).not.toContain('Intensity snapshot may be stale; refresh recommended.');
+
+    const api = TestBed.inject(EnergyApiService) as unknown as { getRegionalForecastBatch: ReturnType<typeof vi.fn> };
+    expect(api.getRegionalForecastBatch).toHaveBeenCalledTimes(2);
+    clickRegion(map, 13);
+    fixture.detectChanges();
+
+    expect(selectedRegions).toContain(13);
+    expect(api.getRegionalForecastBatch).toHaveBeenCalledTimes(3);
+    expect(fixture.componentInstance.selectedMetricAgeStatus).toBe('fresh');
+    expect(fixture.componentInstance.selectedIntensityAgeStatus).toBe('fresh');
+    expect(fixture.componentInstance.regionValues.find((region) => region.id === 13)?.display).not.toContain('Refresh');
+    expect(fixture.componentInstance.currentMetricValue).toBe(0);
+    expect(mapMockState.popups).toHaveLength(0);
   });
 
   it('expires the secondary intensity metric independently on visibility restore without fetching', async () => {
@@ -501,19 +539,15 @@ describe('RegionalEnergyExperienceComponent', () => {
     expect(fixture.componentInstance.selectedIntensityForecast).toBe(0);
     expect(fixture.componentInstance.selectedIntensityAgeStatus).toBe('refresh');
     fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('.secondary-value')?.textContent).toContain('0 gCO2/kWh');
-    expect(fixture.nativeElement.querySelector('.secondary-value-status')?.textContent)
-      .toContain('refresh recommended');
+    expect(fixture.nativeElement.querySelector('.secondary-value')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('refresh recommended');
 
-    clickRegion(map, 13);
-    const popup = mapMockState.popups.at(-1)!;
     const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
     try {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
       const activeTimersBeforeHide = vi.getTimerCount();
       document.dispatchEvent(new Event('visibilitychange'));
-      expect(popup.removed).toBe(true);
-      expect(vi.getTimerCount()).toBe(activeTimersBeforeHide - 2);
+      expect(vi.getTimerCount()).toBeLessThan(activeTimersBeforeHide);
       await vi.advanceTimersByTimeAsync(501);
 
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
@@ -535,8 +569,8 @@ describe('RegionalEnergyExperienceComponent', () => {
       fixture.detectChanges();
       expect(fixture.componentInstance.selectedIntensityAgeStatus).toBe('unknown');
       expect(fixture.componentInstance.selectedIntensityForecast).toBeNull();
-      expect(fixture.nativeElement.querySelector('.secondary-value-status')?.textContent)
-        .toContain('fetch time is unknown');
+      expect(fixture.nativeElement.querySelector('.secondary-value-status')).toBeNull();
+      expect(fixture.nativeElement.textContent).not.toContain('At least one regional value needs refreshing');
       expect(api.getRegionalForecastBatch).toHaveBeenCalledTimes(3);
 
       clickRegion(map, 13);
@@ -562,7 +596,7 @@ describe('RegionalEnergyExperienceComponent', () => {
 
     clickRegion(map, 13);
     const metricPopup = mapMockState.popups.at(-1)!;
-    fixture.componentInstance.moveSlot(1);
+    store.selectSlot(1);
     expect(metricPopup.removed).toBe(true);
 
     clickRegion(map, 13);

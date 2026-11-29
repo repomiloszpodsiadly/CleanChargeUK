@@ -1,7 +1,7 @@
-<article class="day-card" [attr.data-status]="status" [attr.aria-label]="formatDate(date) + ' energy mix'">
+<article class="day-card" [attr.data-status]="status" [attr.aria-label]="regionName + ', ' + formatDate(date) + ' energy mix'">
   <header class="day-card__header">
     <div>
-      <p class="day-card__eyebrow">London calendar date</p>
+      <p class="day-card__eyebrow">{{ regionName }}</p>
       <h3>{{ formatDate(date) }}</h3>
     </div>
     <span class="status-pill" [class]="'status-pill status-pill--' + status.toLowerCase()">
@@ -23,9 +23,6 @@
         </div>
       </div>
       <app-energy-mix-visualization [shares]="dayData.mix"></app-energy-mix-visualization>
-      @if (dayData.status === 'PARTIAL') {
-        <p class="day-card__comparison">Comparison is limited by incomplete coverage.</p>
-      }
     } @else {
       <p class="day-card__unavailable">No valid generation data for this date.</p>
       <p class="day-card__slot-count">{{ dayData.validSlots }} / {{ dayData.expectedSlots }} valid half-hour slots</p>

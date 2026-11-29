@@ -26,7 +26,6 @@ import {
 import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
 import { ChargingPlannerComponent } from './charging-planner.component';
 import { EnergyDayCardComponent } from './energy-day-card.component';
-import { EnergyMixVisualizationComponent } from './energy-mix-visualization.component';
 import { EnergyForecastChartComponent } from './energy-forecast-chart.component';
 import { RegionalEnergyExperienceComponent } from '../explore/regional-energy-experience.component';
 import { DNO_REGION_BY_ID } from '../explore/dno-region-catalog';
@@ -52,7 +51,6 @@ interface PlannerRequest {
     CommonModule,
     ChargingPlannerComponent,
     EnergyDayCardComponent,
-    EnergyMixVisualizationComponent,
     EnergyForecastChartComponent,
     RegionalEnergyExperienceComponent,
   ],
@@ -73,9 +71,7 @@ export class DashboardComponent implements OnInit {
   private clockTimer: ReturnType<typeof setTimeout> | null = null;
 
   now = Date.now();
-  regionsLoading = true;
   regions: EnergyRegion[] = [];
-  regionError: string | null = null;
   selectedRegionId: number | null = null;
   selectedHours = 3;
   dailyState: ResourceState<DailyEnergyResponse> = { kind: 'connecting' };
@@ -91,7 +87,7 @@ export class DashboardComponent implements OnInit {
       this.regionSelection.next(requestedRegionId);
       this.focusPlannerAfterRender();
     }
-    this.loadRegions();
+    this.fetchRegions();
     this.loadDailyMix();
     this.loadForecast();
     this.loadPlanner();
@@ -128,13 +124,6 @@ export class DashboardComponent implements OnInit {
     return second === null || third === null ? [] : [first, second, third];
   }
 
-  get currentSnapshotExpired(): boolean {
-    const data = this.dailyData;
-    if (data === null || data.currentStatus !== 'COMPLETE') return false;
-    const slotEnd = halfHourSnapshotEnd(data.asOf);
-    return slotEnd === null || this.now >= slotEnd;
-  }
-
   get dailySnapshotIsForToday(): boolean {
     const data = this.dailyData;
     if (data === null) return true;
@@ -169,16 +158,6 @@ export class DashboardComponent implements OnInit {
     this.refreshLocalClock();
   }
 
-  onRegionChange(event: Event): void {
-    const value = (event.target as HTMLSelectElement).value;
-    if (value === 'national') {
-      this.selectRegion(null);
-      return;
-    }
-    const id = Number(value);
-    if (Number.isInteger(id) && this.regions.some((region) => region.id === id)) this.selectRegion(id);
-  }
-
   onHoursChange(hours: number): void {
     if (!Number.isInteger(hours) || hours < 1 || hours > 6 || hours === this.selectedHours) return;
     this.selectedHours = hours;
@@ -205,12 +184,6 @@ export class DashboardComponent implements OnInit {
     this.retryForecastRequest.next();
   }
 
-  retryRegions(): void {
-    this.regionError = null;
-    this.regionsLoading = true;
-    this.fetchRegions();
-  }
-
   planInRegion(regionId: number): void {
     if (!DNO_REGION_BY_ID.has(regionId)) return;
     this.selectRegion(regionId);
@@ -221,25 +194,16 @@ export class DashboardComponent implements OnInit {
     return formatLondonTimestamp(value);
   }
 
-  private loadRegions(): void {
-    this.fetchRegions();
-  }
-
   private fetchRegions(): void {
-    this.regionsLoading = true;
     this.energyApi
       .getRegions()
       .pipe(
         timeout({ first: API_TIMEOUT_MS }),
-        catchError(() => {
-          this.regionError = 'The region list is temporarily unavailable.';
-          return of([] as EnergyRegion[]);
-        }),
+        catchError(() => of([] as EnergyRegion[])),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((regions) => {
         this.regions = regions;
-        this.regionsLoading = false;
         this.changeDetectorRef.markForCheck();
       });
   }

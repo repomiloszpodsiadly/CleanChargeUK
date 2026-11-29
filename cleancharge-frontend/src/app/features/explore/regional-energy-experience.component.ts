@@ -19,7 +19,6 @@ import type { Map as MapLibreMap, MapMouseEvent, Popup } from 'maplibre-gl';
 
 import { Charger } from '../../core/models/charging.model';
 import { ChargingApiService } from '../../core/services/charging-api.service';
-import { ChargerDiscoveryComponent } from './charger-discovery.component';
 import { EnergyMapMetric, MAP_PALETTES, NO_DATA_COLOR, colorForMetricValue, mapColorExpression, mapFillOpacityExpression } from './map-palette';
 import { DNO_REGIONS, displayNameForRegion } from './dno-region-catalog';
 import { DNO_CITIES, DNO_CITY_BY_KEY, DnoCity } from './dno-city-catalog';
@@ -55,7 +54,6 @@ interface MapSearchResult {
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/fiord';
 const GEOMETRY_URL = '/maps/dno-regions.geojson';
 const MAP_WORKER_URL = '/assets/maplibre-gl-worker.mjs';
-const PLAY_INTERVAL_MS = 850;
 const FILL_SOURCE_ID = 'cleancharge-dno-regions';
 const LABEL_SOURCE_ID = 'cleancharge-dno-labels';
 const CITY_SOURCE_ID = 'cleancharge-selected-city';
@@ -69,7 +67,7 @@ const CHARGER_LAYER_ID = 'cleancharge-demo-chargers';
 @Component({
   selector: 'app-regional-energy-experience',
   standalone: true,
-  imports: [CommonModule, DecimalPipe, ChargerDiscoveryComponent],
+  imports: [CommonModule, DecimalPipe],
   encapsulation: ViewEncapsulation.None,
   templateUrl: './regional-energy-experience.component.html',
   styleUrl: './regional-energy-experience.component.css',
@@ -77,7 +75,10 @@ const CHARGER_LAYER_ID = 'cleancharge-demo-chargers';
 export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestroy {
   @Input() expanded = false;
   @Output() planInRegion = new EventEmitter<number>();
+  @Output() regionSelected = new EventEmitter<number>();
   @ViewChild('mapContainer', { static: true }) private mapContainer!: ElementRef<HTMLDivElement>;
+  @ViewChild('mapColumn', { static: true }) private mapColumn!: ElementRef<HTMLDivElement>;
+  @ViewChild('detailPanel', { static: true }) private detailPanel!: ElementRef<HTMLElement>;
   @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
 
   private readonly store = inject(RegionalForecastStore);
@@ -89,7 +90,6 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   private popup: Popup | null = null;
   private geometry: GeometryCollection | null = null;
   private resizeObserver: ResizeObserver | null = null;
-  private playTimer: ReturnType<typeof setTimeout> | null = null;
   private clockTimer: ReturnType<typeof setTimeout> | null = null;
   private styleTimeout: ReturnType<typeof setTimeout> | null = null;
   private staleTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -112,10 +112,8 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   mapError: string | null = null;
   geometryLoading = true;
   geometryError: string | null = null;
-  isPlaying = false;
   searchQuery = '';
   selectedCityKey: string | null = null;
-  reducedMotionNotice = false;
   now = Date.now();
 
   chargerState: 'loading' | 'ready' | 'error' = 'loading';
@@ -123,10 +121,6 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   selectedChargerId: string | null = null;
   chargersVisible = false;
   chargerMapError: string | null = null;
-  chargerSearchQuery = '';
-  chargerRegionFilter = 'all';
-  chargerPowerFilter = 'all';
-  chargerConnectorFilter = 'all';
 
   readonly regions = DNO_REGIONS;
   readonly cities = DNO_CITIES;
@@ -171,20 +165,17 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     this.observeResize();
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
-      window.addEventListener('pagehide', this.handlePageHide);
     }
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
-    this.stopPlayback();
     this.clearClockTimer();
     this.clearAgeTimer();
     if (this.styleTimeout !== null) clearTimeout(this.styleTimeout);
     this.resizeObserver?.disconnect();
     this.motionMediaQuery?.removeEventListener('change', this.handleReducedMotionChange);
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-    if (typeof window !== 'undefined') window.removeEventListener('pagehide', this.handlePageHide);
     this.dismissPopup();
     this.destroyMap();
   }
@@ -211,21 +202,6 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   get selectedCharger(): Charger | null {
     return this.chargers.find((charger) => charger.id === this.selectedChargerId) ?? null;
-  }
-
-  get filteredChargers(): readonly Charger[] {
-    const query = normalizeSearchText(this.chargerSearchQuery);
-    return this.chargers.filter((charger) => {
-      const matchesRegion = this.chargerRegionFilter === 'all'
-        || charger.regionId === Number(this.chargerRegionFilter);
-      const matchesPower = this.chargerPowerFilter === 'all'
-        || charger.powerKw === Number(this.chargerPowerFilter);
-      const matchesConnector = this.chargerConnectorFilter === 'all'
-        || charger.connector === this.chargerConnectorFilter;
-      const matchesSearch = query.length === 0
-        || [charger.name, charger.locality].some((value) => normalizeSearchText(value).includes(query));
-      return matchesRegion && matchesPower && matchesConnector && matchesSearch;
-    });
   }
 
   get selectedRegionCities(): readonly DnoCity[] {
@@ -279,15 +255,6 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     return this.metricAge(this.selectedRegionId).status;
   }
 
-  get selectedMetricAgeLabel(): string {
-    const age = this.metricAge(this.selectedRegionId);
-    if (age.status === 'unknown') return 'Upstream fetch time unavailable; map values are neutral.';
-    if (age.status === 'unavailable') return 'The source marked this metric unavailable.';
-    if (age.status === 'expired') return 'Snapshot expired; numeric history is shown separately and the map is neutral.';
-    if (age.status === 'refresh') return 'Refresh recommended; upstream data may be stale.';
-    return 'Upstream metric snapshot is within its five-minute freshness window.';
-  }
-
   get expiredMetricValueLabel(): string | null {
     const value = this.expiredMetricValue;
     if (value === null) return null;
@@ -329,48 +296,15 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     return this.metricAge(this.selectedRegionId, 'intensity').status;
   }
 
-  get selectedIntensityFreshnessNote(): string | null {
-    const status = this.selectedIntensityAgeStatus;
-    if (status === 'refresh') return 'Intensity snapshot may be stale; refresh recommended.';
-    if (status === 'expired') return 'Intensity value hidden because its upstream snapshot has expired.';
-    if (status === 'unknown') return 'Intensity value hidden because its upstream fetch time is unknown.';
-    if (status === 'unavailable') return 'Intensity is marked unavailable by the source.';
-    return null;
-  }
-
-  get sourceLabel(): string {
-    return this.data?.source ?? 'NESO Carbon Intensity API';
-  }
-
   get legendGradient(): string {
     const stops = MAP_PALETTES[this.metric];
     const last = stops.at(-1)!.value;
     return `linear-gradient(90deg, ${stops.map((stop) => `${stop.color} ${Math.round(stop.value / last * 100)}%`).join(', ')})`;
   }
 
-  get hasData(): boolean {
-    return this.data !== null;
-  }
-
-  get sliderMaximum(): number {
-    return Math.max(0, (this.data?.timeline.length ?? 1) - 1);
-  }
-
   get selectedSlotHasEnded(): boolean {
     const epoch = this.data?.epochs[this.slotIndex];
     return epoch !== undefined && epoch + 30 * 60 * 1000 <= this.now;
-  }
-
-  get forecastTimelineHasEnded(): boolean {
-    const lastEpoch = this.data?.epochs.at(-1);
-    return lastEpoch !== undefined && lastEpoch + 30 * 60 * 1000 <= this.now;
-  }
-
-  get isStale(): boolean {
-    return this.regions.some((region) => {
-      const status = this.metricAge(region.id).status;
-      return status === 'refresh' || status === 'expired';
-    });
   }
 
   get regionValues(): {
@@ -393,25 +327,28 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     });
   }
 
-  selectRegion(regionId: number, navigate = true): void {
-    if (!this.regions.some((region) => region.id === regionId)) return;
-    this.stopPlayback();
+  selectRegion(regionId: number, navigate = true): boolean {
+    if (!this.regions.some((region) => region.id === regionId)) return false;
+    const refreshNeeded = this.regionNeedsRefresh(regionId);
     if (this.selectedCharger && this.selectedCharger.regionId !== regionId) this.selectedChargerId = null;
     const hadSelectedCity = this.selectedCityKey !== null;
     this.store.selectRegion(regionId);
+    this.regionSelected.emit(regionId);
     if (hadSelectedCity) this.updateMapValues();
     this.updateChargerMapSource();
     this.setFeatureStates();
     if (navigate) this.fitMapToRegion(regionId, this.reducedMotion ? 0 : 550);
+    if (refreshNeeded) this.refreshForecast();
+    return refreshNeeded;
   }
 
   selectCity(cityKey: string): void {
     const city = DNO_CITY_BY_KEY.get(cityKey);
     if (city === undefined) return;
-    this.stopPlayback();
     this.dismissPopup();
     this.selectedChargerId = null;
     this.store.selectCity(city.regionId, city.key);
+    this.regionSelected.emit(city.regionId);
     this.moveToCity(city);
     this.updateChargerMapSource();
     this.changeDetector.markForCheck();
@@ -437,7 +374,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     if (!charger) return;
     this.dismissPopup();
     this.selectedChargerId = charger.id;
-    this.store.selectRegion(charger.regionId);
+    this.selectRegion(charger.regionId, false);
     this.moveToCharger(charger);
     this.updateChargerMapSource();
     this.changeDetector.markForCheck();
@@ -446,26 +383,6 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   toggleChargersVisible(): void {
     this.chargersVisible = !this.chargersVisible;
     this.setChargerLayerVisibility();
-  }
-
-  onChargerSearchInput(value: string): void {
-    this.chargerSearchQuery = value;
-    this.applyChargerFilters();
-  }
-
-  onChargerRegionFilter(value: string): void {
-    this.chargerRegionFilter = value;
-    this.applyChargerFilters();
-  }
-
-  onChargerPowerFilter(value: string): void {
-    this.chargerPowerFilter = value;
-    this.applyChargerFilters();
-  }
-
-  onChargerConnectorFilter(value: string): void {
-    this.chargerConnectorFilter = value;
-    this.applyChargerFilters();
   }
 
   retryChargers(): void {
@@ -480,39 +397,10 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   selectMetric(metric: EnergyMapMetric): void {
     if (metric === this.metric) return;
-    this.stopPlayback();
     this.store.selectMetric(metric);
   }
 
-  selectSlotFromInput(event: Event): void {
-    const index = Number((event.target as HTMLInputElement).value);
-    this.stopPlayback();
-    this.store.selectSlot(index);
-  }
-
-  moveSlot(offset: number): void {
-    const next = Math.max(0, Math.min(this.sliderMaximum, this.slotIndex + offset));
-    this.stopPlayback();
-    this.store.selectSlot(next);
-  }
-
-  togglePlayback(): void {
-    if (this.isPlaying) {
-      this.stopPlayback();
-      return;
-    }
-    if (this.reducedMotion) {
-      this.reducedMotionNotice = true;
-      return;
-    }
-    if (!this.hasData || this.slotIndex >= this.sliderMaximum) return;
-    this.reducedMotionNotice = false;
-    this.isPlaying = true;
-    this.schedulePlaybackTick();
-  }
-
   refreshForecast(): void {
-    this.stopPlayback();
     this.dismissPopup();
     this.store.load(true).pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
   }
@@ -531,20 +419,11 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   requestPlan(): void {
-    this.stopPlayback();
     this.planInRegion.emit(this.selectedRegionId);
-  }
-
-  formatTime(value: string | null): string {
-    return formatLondonInstant(value);
   }
 
   colorForMetricValue(metric: EnergyMapMetric, value: number | null): string {
     return colorForMetricValue(metric, value);
-  }
-
-  metadataFetchedAt(): string {
-    return formatLondonInstant(this.selectedRegionMetadata?.fetchedAt ?? null);
   }
 
   private loadChargers(): void {
@@ -561,22 +440,13 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     this.chargerMapError = null;
     if (!chargers.some((charger) => charger.id === this.selectedChargerId)) this.selectedChargerId = null;
     this.installChargerLayer();
-    this.applyChargerFilters();
+    this.updateChargerMapSource();
     this.changeDetector.markForCheck();
   }
 
   private rejectChargers(): void {
     this.chargerState = 'error';
-    this.chargerMapError = 'Demo charger markers could not be loaded. The station list can be retried.';
-    this.changeDetector.markForCheck();
-  }
-
-  private applyChargerFilters(): void {
-    if (this.selectedChargerId !== null
-        && !this.filteredChargers.some((charger) => charger.id === this.selectedChargerId)) {
-      this.selectedChargerId = null;
-    }
-    this.updateChargerMapSource();
+    this.chargerMapError = 'Charger locations could not be loaded.';
     this.changeDetector.markForCheck();
   }
 
@@ -589,7 +459,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   private makeChargerCollection(): FeatureCollection<Point> {
-    const features: Feature<Point>[] = this.filteredChargers.map((charger) => ({
+    const features: Feature<Point>[] = this.chargers.map((charger) => ({
       type: 'Feature',
       id: charger.id,
       geometry: { type: 'Point', coordinates: [charger.longitude, charger.latitude] },
@@ -639,7 +509,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     } catch {
       this.chargerLayerInstalled = false;
       this.removeChargerArtifacts();
-      this.chargerMapError = 'The map could not display charger markers. Use the station list below.';
+      this.chargerMapError = 'The map could not display charger locations.';
       this.changeDetector.markForCheck();
     }
   }
@@ -694,7 +564,6 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   private readonly handleVisibilityChange = (): void => {
     if (document.visibilityState !== 'visible') {
-      this.stopPlayback();
       this.clearClockTimer();
       this.clearAgeTimer();
       this.dismissPopup();
@@ -706,11 +575,8 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
     this.reducedMotion = event.matches;
-    if (this.reducedMotion) this.stopPlayback();
     this.changeDetector.markForCheck();
   };
-
-  private readonly handlePageHide = (): void => this.stopPlayback();
 
   private createMap(): Promise<void> {
     if (this.destroyed || this.map !== null) return Promise.resolve();
@@ -745,11 +611,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
         pitchWithRotate: false,
       });
       this.map = map;
-      map.addControl(new maplibre.NavigationControl({ showCompass: false, visualizePitch: false }), 'top-right');
-      map.addControl(new maplibre.AttributionControl({
-        compact: true,
-        customAttribution: '© OpenFreeMap · © OpenMapTiles · © OpenStreetMap',
-      }), 'bottom-right');
+      map.addControl(new maplibre.NavigationControl({ showCompass: false, visualizePitch: false }), 'top-left');
       map.on('load', () => {
         if (this.map !== map || generation !== this.mapGeneration) return;
         this.resizeMapIfReady(map);
@@ -765,7 +627,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
         const message = event.error instanceof Error ? event.error.message : String(event.error ?? '');
         if (message.includes(CHARGER_LAYER_ID) || message.includes(CHARGER_SOURCE_ID)) {
           this.removeChargerArtifacts();
-          this.chargerMapError = 'The map could not display charger markers. Use the station list below.';
+          this.chargerMapError = 'The map could not display charger locations.';
           this.changeDetector.markForCheck();
           return;
         }
@@ -1034,8 +896,8 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     }
     const regionId = this.eventRegionId(event);
     if (regionId === null) return;
-    this.selectRegion(regionId, false);
-    this.showPopup(regionId, event.lngLat);
+    const refreshNeeded = this.selectRegion(regionId, false);
+    if (!refreshNeeded) this.showPopup(regionId, event.lngLat);
   }
 
   private handleMapHover(event: MapMouseEvent): void {
@@ -1109,30 +971,6 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     if (this.slotIndex === 0 && data.epochs.every((epoch) => epoch < Date.now())) this.slotIndex = data.timeline.length - 1;
   }
 
-  private schedulePlaybackTick(): void {
-    this.playTimer = setTimeout(() => {
-      this.playTimer = null;
-      if (!this.isPlaying || this.destroyed) return;
-      if (this.slotIndex >= this.sliderMaximum) {
-        this.stopPlayback();
-        return;
-      }
-      this.store.selectSlot(this.slotIndex + 1);
-      if (this.slotIndex >= this.sliderMaximum) {
-        this.stopPlayback();
-        return;
-      }
-      this.schedulePlaybackTick();
-    }, PLAY_INTERVAL_MS);
-  }
-
-  private stopPlayback(): void {
-    if (this.playTimer !== null) clearTimeout(this.playTimer);
-    this.playTimer = null;
-    this.isPlaying = false;
-    this.changeDetector.markForCheck();
-  }
-
   private refreshSnapshotAge(): void {
     this.clearAgeTimer();
     this.now = Date.now();
@@ -1197,11 +1035,24 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   private observeResize(): void {
-    if (typeof ResizeObserver === 'undefined') return;
-    this.resizeObserver = new ResizeObserver(() => {
-      if (this.map) this.resizeMapIfReady(this.map);
-    });
-    this.resizeObserver.observe(this.mapContainer.nativeElement);
+    this.syncDetailPanelHeight();
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        if (this.map) this.resizeMapIfReady(this.map);
+        this.syncDetailPanelHeight();
+      });
+      this.resizeObserver.observe(this.mapContainer.nativeElement);
+      this.resizeObserver.observe(this.mapColumn.nativeElement);
+    }
+  }
+
+  private syncDetailPanelHeight(): void {
+    if (typeof window === 'undefined' || window.innerWidth <= 760) {
+      this.detailPanel.nativeElement.style.height = 'auto';
+      return;
+    }
+    const height = this.mapColumn.nativeElement.getBoundingClientRect().height;
+    if (height > 0) this.detailPanel.nativeElement.style.height = `${height}px`;
   }
 
   private resizeMapIfReady(map: MapLibreMap): void {
@@ -1277,6 +1128,15 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     const row = this.data?.regions.get(regionId);
     const metadata = row === undefined ? null : metric === 'clean' ? row.generation : row.intensity;
     return assessRegionalMetricAge(metadata, this.now);
+  }
+
+  private regionNeedsRefresh(regionId: number): boolean {
+    const row = this.data?.regions.get(regionId);
+    if (row === undefined) return false;
+    return [row.generation, row.intensity].some((metadata) => {
+      const status = assessRegionalMetricAge(metadata, this.now).status;
+      return status === 'refresh' || status === 'expired';
+    });
   }
 
   private validMetricValue(value: number | null, metric: EnergyMapMetric = this.metric): number | null {

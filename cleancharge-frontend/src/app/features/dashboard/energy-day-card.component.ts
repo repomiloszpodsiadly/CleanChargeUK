@@ -13,6 +13,7 @@ import { EnergyMixVisualizationComponent } from './energy-mix-visualization.comp
 })
 export class EnergyDayCardComponent {
   @Input({ required: true }) date = '';
+  @Input() regionName = 'Great Britain · National';
   @Input() day: DailyEnergyMixDay | null = null;
 
   get status(): string {

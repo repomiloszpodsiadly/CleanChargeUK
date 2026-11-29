@@ -1,21 +1,21 @@
-<section class="energy-experience" [class.energy-experience--expanded]="expanded" aria-labelledby="energy-map-title">
-  <header class="experience-header">
-    <div>
-      <p class="eyebrow">Regional grid outlook</p>
-      <h2 id="energy-map-title">Explore the energy map</h2>
-      <p class="experience-subtitle">Compare forecast conditions across Great Britain’s 14 electricity distribution regions.</p>
-    </div>
-    <button type="button" class="refresh-button" (click)="refreshForecast()" [disabled]="state.kind === 'loading'" aria-label="Refresh regional forecast">
-      <span aria-hidden="true">↻</span> Refresh forecast
-    </button>
-  </header>
+<section class="energy-experience" [class.energy-experience--expanded]="expanded" aria-labelledby="overview-title">
+  <div class="experience-intro">
+    <header class="experience-header">
+      <h1 id="overview-title">Charge when the grid is cleaner.</h1>
+      <p class="experience-subtitle">
+        See generation coverage across three UK dates and find a continuous charging window in the next 48 hours.
+      </p>
+    </header>
 
-  <div class="metric-row">
-    <div class="metric-switch" role="group" aria-label="Map colour metric">
-      <button type="button" [attr.aria-pressed]="metric === 'clean'" (click)="selectMetric('clean')">Clean energy</button>
-      <button type="button" [attr.aria-pressed]="metric === 'intensity'" (click)="selectMetric('intensity')">Carbon intensity</button>
+    <div class="metric-row">
+      <div class="metric-switch" role="group" aria-label="Map colour metric">
+        <button type="button" [attr.aria-pressed]="metric === 'clean'" (click)="selectMetric('clean')">Clean energy</button>
+        <button type="button" [attr.aria-pressed]="metric === 'intensity'" (click)="selectMetric('intensity')">Carbon intensity</button>
+      </div>
+      <button type="button" class="refresh-button" (click)="refreshForecast()" [disabled]="state.kind === 'loading'" aria-label="Refresh regional forecast">
+        <span aria-hidden="true">↻</span> Refresh forecast
+      </button>
     </div>
-    <span class="metric-scope">{{ metric === 'clean' ? 'Share of forecast generation' : 'gCO2/kWh forecast · lower is cleaner' }}</span>
   </div>
 
   <div class="map-search">
@@ -47,7 +47,6 @@
         }
       </div>
     }
-    <p class="map-search__hint">Search is local and uses approximate city-centre points; it does not look up service addresses.</p>
   </div>
 
   @if (state.kind === 'loading' && !data) {
@@ -68,21 +67,23 @@
       <button type="button" class="inline-action" (click)="refreshForecast()">Try again</button>
     </div>
   }
-  @if (isStale && data) {
-    <p class="data-notice data-notice--stale" role="status">At least one regional value needs refreshing. Freshness follows each metric's upstream fetch time; expired values are neutral on the map.</p>
-  }
-  @if (reducedMotionNotice) {
-    <p class="data-notice" role="status">Playback is paused because reduced motion is enabled. Use the time slider to move between intervals.</p>
+  @if (chargerMapError) {
+    <div class="data-notice data-notice--error" role="alert">
+      <span>{{ chargerMapError }}</span>
+      <button type="button" class="inline-action" (click)="chargerState === 'error' ? retryChargers() : retryMap()">Retry</button>
+    </div>
   }
 
   <div class="experience-grid">
-    <div class="map-column">
+    <div #mapColumn class="map-column">
       <div class="map-frame">
         <div #mapContainer class="map-canvas" role="group" aria-label="Interactive map of Great Britain’s DNO regions"></div>
         <button type="button" class="reset-map" (click)="resetMapView()" aria-label="Reset map to show all DNO regions">Reset view</button>
-        <button type="button" class="charger-map-toggle" [attr.aria-pressed]="chargersVisible" (click)="toggleChargersVisible()">
-          <span class="charger-map-toggle__dot" aria-hidden="true"></span>{{ chargersVisible ? 'Hide' : 'Show' }} demo chargers
-        </button>
+        @if (chargerState === 'ready' && chargers.length > 0) {
+          <button type="button" class="charger-map-toggle" [attr.aria-pressed]="chargersVisible" (click)="toggleChargersVisible()">
+            <span class="charger-map-toggle__dot" aria-hidden="true"></span>{{ chargersVisible ? 'Hide' : 'Show' }} charger locations
+          </button>
+        }
         @if (mapError || geometryError) {
           <div class="map-fallback" role="status">
             <span>{{ mapError ?? geometryError }}</span>
@@ -91,11 +92,10 @@
         } @else if (geometryLoading) {
           <div class="map-loading" role="status"><span class="loading-dot" aria-hidden="true"></span> Loading region boundaries…</div>
         }
-        <span class="map-caption">Approximate DNO licence areas</span>
-      </div>
-      <div class="map-attribution">
-        <span>Basemap: <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · OpenMapTiles · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></span>
-        <span>Boundaries: <a href="https://www.neso.energy/data-portal/gis-boundaries-gb-dno-license-areas/" target="_blank" rel="noopener noreferrer">NESO Open Data</a> · approximate, 2024</span>
+        <div class="map-attribution">
+          <span>Basemap: <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · OpenMapTiles · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></span>
+          <span>Boundaries: <a href="https://www.neso.energy/data-portal/gis-boundaries-gb-dno-license-areas/" target="_blank" rel="noopener noreferrer">NESO Open Data</a> · approximate, 2024</span>
+        </div>
       </div>
 
       <div class="legend" aria-label="Map colour legend">
@@ -112,25 +112,9 @@
         </div>
       </div>
 
-      <div class="time-machine" aria-label="Forecast time machine">
-        <div class="time-machine__top">
-          <div><p class="eyebrow">Time machine</p><strong>{{ selectedTimeLabel || 'Waiting for forecast' }}</strong></div>
-          @if (selectedSlotHasEnded) { <span class="time-badge">Historical interval</span> }
-          @if (forecastTimelineHasEnded) { <span class="time-badge">Forecast horizon ended</span> }
-          @if (data) { <span class="time-source">{{ sourceLabel }} · {{ formatTime(data.asOf) }}</span> }
-        </div>
-        <div class="time-controls">
-          <button type="button" class="icon-button" (click)="moveSlot(-1)" [disabled]="!hasData || slotIndex === 0" aria-label="Previous half-hour">‹</button>
-          <label class="sr-only" for="forecast-time">Forecast half-hour</label>
-          <input id="forecast-time" type="range" min="0" [max]="sliderMaximum" [value]="slotIndex" [disabled]="!hasData" (input)="selectSlotFromInput($event)" [attr.aria-valuetext]="selectedTimeLabel" />
-          <button type="button" class="icon-button" (click)="moveSlot(1)" [disabled]="!hasData || slotIndex >= sliderMaximum" aria-label="Next half-hour">›</button>
-          <button type="button" class="play-button" (click)="togglePlayback()" [disabled]="!hasData || (!isPlaying && slotIndex >= sliderMaximum)" [attr.aria-pressed]="isPlaying">{{ isPlaying ? 'Pause' : 'Play' }}</button>
-        </div>
-        <div class="time-range"><span>{{ data ? formatTime(data.timeline[0]) : '—' }}</span><span>30-minute intervals · London time</span><span>{{ data ? formatTime(data.timeline[data.timeline.length - 1]) : '—' }}</span></div>
-      </div>
     </div>
 
-    <aside class="detail-panel" aria-label="Selected region forecast and region list">
+    <aside #detailPanel class="detail-panel" aria-label="Selected region forecast and region list">
       <section class="selected-detail" aria-labelledby="selected-region-title" aria-live="polite">
         <div class="selected-detail__eyebrow"><span class="selection-dot" [style.backgroundColor]="colorForMetricValue(metric, currentMetricValue)" aria-hidden="true"></span> Selected region</div>
         <h3 id="selected-region-title">{{ selectedRegionName }}</h3>
@@ -142,32 +126,21 @@
         <p class="selected-time">{{ selectedTimeLabel || 'Forecast time unavailable' }}</p>
         <p class="metric-name">{{ currentMetricLabel }}</p>
         <p class="metric-value" [class.metric-value--missing]="currentMetricValue === null">{{ currentMetricValueLabel }}</p>
-        <p class="metric-source-status" [class.metric-source-status--stale]="selectedMetricAgeStatus === 'refresh' || selectedMetricAgeStatus === 'expired' || selectedMetricAgeStatus === 'unknown'">
-          {{ selectedMetricAgeLabel }}
-          @if (selectedSlotHasEnded) { The selected half-hour ended; shown values are historical for that interval. }
-        </p>
+        @if (selectedSlotHasEnded) {
+          <p class="metric-source-status">The selected half-hour ended; shown values are historical for that interval.</p>
+        }
         @if (expiredMetricValueLabel; as historicalValue) {
           <p class="historical-value">Expired snapshot historical value <strong>{{ historicalValue }}</strong>. It is excluded from current map colours.</p>
-        }
-        @if (metric === 'clean') {
-          @if (selectedIntensityForecast !== null) {
-            <p class="secondary-value">Carbon intensity forecast <strong>{{ selectedIntensityForecast | number: '1.0-1' }} gCO2/kWh</strong></p>
-          }
-          @if (selectedIntensityFreshnessNote; as intensityFreshnessNote) {
-            <p class="secondary-value-status" [class.secondary-value-status--stale]="selectedIntensityAgeStatus === 'refresh'">{{ intensityFreshnessNote }}</p>
-          }
         }
         @if (metric === 'intensity' && selectedIntensityActual !== null) {
           <p class="secondary-value">{{ selectedSlotHasEnded ? 'Observed actual for historical interval' : 'Observed actual for selected half-hour' }} <strong>{{ selectedIntensityActual | number: '1.0-1' }} gCO2/kWh</strong></p>
         }
         @if (selectedRegionMetadata; as metadata) {
           <div class="coverage-row"><span>{{ metric === 'clean' ? 'Generation' : 'Intensity' }} coverage</span><strong>{{ metadata.coveragePercentage | number: '1.0-0' }}%</strong></div>
-          <p class="fetched-at">Upstream metric fetched {{ metadataFetchedAt() || 'time unavailable' }}</p>
         } @else {
           <p class="fetched-at">No regional data is available for this selection.</p>
         }
         <button type="button" class="plan-button" (click)="requestPlan()">Plan charging in this region <span aria-hidden="true">→</span></button>
-        <p class="plan-note">Opens the existing forecast planner. No charger is reserved.</p>
         <div class="locality-picker" aria-label="Major localities in this DNO region">
           <span>Explore a locality</span>
           <div>
@@ -196,22 +169,4 @@
     </aside>
   </div>
 
-  <app-charger-discovery
-    [expanded]="expanded"
-    [chargerState]="chargerState"
-    [chargers]="chargers"
-    [filteredChargers]="filteredChargers"
-    [selectedChargerId]="selectedChargerId"
-    [chargerMapError]="chargerMapError"
-    [searchQuery]="chargerSearchQuery"
-    [regionFilter]="chargerRegionFilter"
-    [powerFilter]="chargerPowerFilter"
-    [connectorFilter]="chargerConnectorFilter"
-    (chargerSelected)="selectCharger($event)"
-    (retry)="retryChargers()"
-    (searchChange)="onChargerSearchInput($event)"
-    (regionChange)="onChargerRegionFilter($event)"
-    (powerChange)="onChargerPowerFilter($event)"
-    (connectorChange)="onChargerConnectorFilter($event)">
-  </app-charger-discovery>
 </section>

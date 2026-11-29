@@ -96,6 +96,17 @@ describe('ReservationsComponent', () => {
     vi.useRealTimers();
   });
 
+  it('omits demo and local-history notices from reservation copy', () => {
+    const text = (fixture.nativeElement.textContent as string).toLowerCase();
+    expect(text).not.toContain('private to this browser');
+    expect(text).not.toContain('anonymous browser history');
+    expect(text).not.toContain('demo only');
+    expect(text).not.toContain('no physical charging');
+    expect(text).not.toContain('in this browser session');
+    expect(fixture.componentInstance.displayChargerName(london.name)).toBe('London Station');
+    expect(text).toContain('reservation history');
+  });
+
   it('uses London local day boundaries and renders repeated and missing half-hours correctly', () => {
     const component = fixture.componentInstance;
     component.onDateInput(eventWithValue('2025-03-30'));
@@ -783,7 +794,7 @@ describe('ReservationsComponent', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.selectedChargerId).toBe('');
     expect(fixture.componentInstance.noChargerInPlannerRegion).toBe(true);
-    expect(fixture.componentInstance.plannerHandoffNotice).toContain('No active demo charger is listed');
+    expect(fixture.componentInstance.plannerHandoffNotice).toContain('No active charger is listed');
     fixture.componentInstance.selectCharger(eventWithValue(edinburgh.id));
     expect(fixture.componentInstance.plannerHandoffNotice).toContain('came from South Wales');
     expect(fixture.componentInstance.plannerHandoffNotice).toContain('selected charger is in South Scotland');
@@ -804,7 +815,7 @@ describe('ReservationsComponent', () => {
     expect(fixture.componentInstance.chargers).toEqual([]);
     expect(fixture.componentInstance.selectedChargerId).toBe('');
     expect(fixture.componentInstance.availabilityState).toBe('idle');
-    expect(fixture.nativeElement.textContent).toContain('No active demo chargers are available');
+    expect(fixture.nativeElement.textContent).toContain('No active chargers are available');
   });
 
   it('requires explicit cancellation confirmation and applies only the server cancellation DTO', () => {
