@@ -2,8 +2,8 @@ import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
-import { ForecastFreshness, OptimalWindowResponse, ResourceState } from '../../core/models/energy.model';
-import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
+import { OptimalWindowResponse, ResourceState } from '../../core/models/energy.model';
+import { FORECAST_MAXIMUM_AGE_MS } from '../../shared/forecast-freshness';
 import { formatLondonInstant, halfHourSnapshotEnd, parseLondonInstant } from '../../shared/london-time';
 
 @Component({
@@ -17,7 +17,6 @@ export class ChargingPlannerComponent {
   @Input({ required: true }) hours = 3;
   @Input({ required: true }) state: ResourceState<OptimalWindowResponse> = { kind: 'connecting' };
   @Input() regionId: number | null = null;
-  @Input() regionName = 'Great Britain';
   @Input() now = Date.now();
   @Output() hoursChange = new EventEmitter<number>();
   @Output() retry = new EventEmitter<void>();
@@ -60,35 +59,6 @@ export class ChargingPlannerComponent {
     };
     if (data.regionId !== null) params['regionId'] = data.regionId;
     return params;
-  }
-
-  get refreshRecommended(): boolean {
-    if (this.state.kind !== 'ready') return false;
-    const data = this.state.data;
-    if (data.freshness === 'STALE') return true;
-    return [data.generationProvenance?.fetchedAt, data.intensityProvenance?.fetchedAt]
-      .some((value) => {
-        if (value === undefined) return false;
-        const fetchedAt = parseLondonInstant(value);
-        return fetchedAt !== null && this.now - fetchedAt >= FORECAST_REFRESH_AFTER_MS;
-      });
-  }
-
-  freshnessLabel(freshness: ForecastFreshness | null): string {
-    if (freshness === 'STALE') return 'Stale at fetch';
-    if (freshness === 'FRESH') return 'Fresh at fetch';
-    return 'Freshness unavailable';
-  }
-
-  formatMetricAge(value: string | null): string {
-    const fetchedAt = value === null ? null : parseLondonInstant(value);
-    if (fetchedAt === null) return 'Age unavailable';
-    const ageMinutes = Math.max(0, Math.floor((this.now - fetchedAt) / 60_000));
-    if (ageMinutes === 0) return 'Fetched just now';
-    if (ageMinutes < 60) return `Fetched ${ageMinutes} ${ageMinutes === 1 ? 'minute' : 'minutes'} ago`;
-    const ageHours = Math.floor(ageMinutes / 60);
-    const remainingMinutes = ageMinutes % 60;
-    return `Fetched ${ageHours} ${ageHours === 1 ? 'hour' : 'hours'}${remainingMinutes === 0 ? '' : ` ${remainingMinutes} min`} ago`;
   }
 
   onHoursInput(event: Event): void {

@@ -3,7 +3,6 @@
     <div>
       <p class="section-eyebrow">Charging planner</p>
       <h2 id="planner-title">Find a cleaner charging window</h2>
-      <p class="planner-card__description">Best continuous window in the next 48 hours for {{ regionName }}.</p>
     </div>
     <div class="planner-card__horizon" aria-label="Forecast horizon: 48 hours">48h</div>
   </header>
@@ -39,11 +38,6 @@
         <span>Forecast coverage</span>
         <strong>{{ state.data.validSlots }} / {{ state.data.expectedSlots }} slots ·
           {{ state.data.coveragePercentage | number: '1.0-1' }}%</strong>
-        @if (state.data.freshness; as freshness) {
-          <span class="planner-result__freshness" [class.planner-result__freshness--stale]="freshness === 'STALE'">
-            {{ freshnessLabel(freshness) }}
-          </span>
-        }
         @if (state.data.coverageStatus === 'PARTIAL' && state.data.status === 'AVAILABLE') {
           <p role="status">Best window among the available forecast data.</p>
         }
@@ -54,23 +48,6 @@
           <p role="status">No valid forecast intervals are available to evaluate a window.</p>
         }
       </div>
-      @if (state.data.generationProvenance || state.data.intensityProvenance) {
-        <div class="planner-result__provenance" aria-label="Planner data fetch times">
-          @if (state.data.generationProvenance; as generationSource) {
-            <span>Generation fetched {{ formatLondonInstant(generationSource.fetchedAt) }} London time · {{ formatMetricAge(generationSource.fetchedAt) }}</span>
-          } @else {
-            <span>Generation fetch time unavailable</span>
-          }
-          @if (state.data.intensityProvenance; as intensitySource) {
-            <span>Carbon intensity fetched {{ formatLondonInstant(intensitySource.fetchedAt) }} London time · {{ formatMetricAge(intensitySource.fetchedAt) }}</span>
-          } @else {
-            <span>Carbon intensity fetch time unavailable</span>
-          }
-        </div>
-      }
-      @if (refreshRecommended && !recommendationExpired && !noWindowExpired) {
-        <p role="status">A refresh is recommended. Freshness is the server's status at fetch time, not a live check.</p>
-      }
     }
 
     @if (state.kind === 'ready' && state.data.status === 'AVAILABLE' && !recommendationExpired) {
@@ -82,17 +59,14 @@
         <div><dt>Starts</dt><dd>{{ formatLondonInstant(state.data.start) }} London time</dd></div>
         <div><dt>Ends</dt><dd>{{ formatLondonInstant(state.data.end) }} London time</dd></div>
       </dl>
-      <p class="planner-result__source">{{ state.data.source }} · Snapshot {{ formatLondonInstant(state.data.asOf) }} London time</p>
       <div class="planner-result__actions">
-        <button type="button" class="retry-button" (click)="retry.emit()">Refresh planner</button>
         @if (canBookWindow) {
           <a class="book-window-button" [routerLink]="['/reservations']" [queryParams]="handoffQueryParams">Book this window</a>
         }
       </div>
-      @if (canBookWindow && (state.data.coverageStatus === 'PARTIAL' || refreshRecommended)) {
+      @if (canBookWindow && state.data.coverageStatus === 'PARTIAL') {
         <p class="handoff-caveat" role="note">
-          @if (state.data.coverageStatus === 'PARTIAL') { This suggestion uses partial forecast coverage. }
-          @if (refreshRecommended) { The forecast may be stale; availability is checked separately before booking. }
+          This suggestion uses partial forecast coverage.
           This is a grid recommendation, not a charger-specific forecast.
         </p>
       }

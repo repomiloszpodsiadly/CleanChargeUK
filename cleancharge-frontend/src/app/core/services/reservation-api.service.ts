@@ -48,6 +48,12 @@ export class ReservationApiService {
       })));
   }
 
+  deleteReservation(id: string): Observable<void> {
+    return this.privateMutation(() => this.http.delete<void>(`/api/v1/reservations/${encodeURIComponent(id)}`).pipe(
+      timeout({ first: 20_000 }),
+    ));
+  }
+
   private privateRequest<T>(request: () => Observable<T>): Observable<T> {
     return this.session.ensureSession().pipe(
       switchMap(() => this.authenticatedRequest(request)),

@@ -99,33 +99,26 @@ describe('EnergyForecastChartComponent', () => {
 
   afterEach(() => fixture.destroy());
 
-  it('keeps real zero separate from missing slots and separates actual from forecast series', () => {
+  it('keeps real zero separate from missing slots and renders only available forecast series', () => {
     const chart = chartMocks.instances[0];
     expect(chart.data.labels).toHaveLength(3);
     expect(chart.data.datasets.map((dataset) => dataset.label)).toEqual([
-      'Clean generation', 'Carbon intensity forecast', 'Carbon intensity actual',
+      'Clean generation', 'Carbon intensity forecast',
     ]);
     expect(chart.data.datasets[0].data).toEqual([0, null, 55.5]);
     expect(chart.data.datasets[1].data).toEqual([0, null, null]);
-    expect(chart.data.datasets[2].data).toEqual([null, null, 120]);
     expect(chart.data.datasets.every((dataset) => dataset.spanGaps === false)).toBe(true);
-    expect(fixture.nativeElement.textContent).toContain('0%');
-    expect(fixture.nativeElement.textContent).toContain('0 gCO2/kWh');
-    expect(fixture.nativeElement.textContent).toContain('No data');
-    expect(fixture.nativeElement.textContent).toContain('No forecast');
+    expect(fixture.nativeElement.querySelector('.forecast-card__chart-note')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Some half-hours are missing');
   });
 
-  it('offers a keyboard-accessible table, describes units, and labels a stale source honestly', () => {
-    const summary = fixture.nativeElement.querySelector('details > summary') as HTMLElement;
-    const table = fixture.nativeElement.querySelector('table') as HTMLTableElement;
-    expect(summary.textContent).toContain('accessible half-hour data table');
-    expect(table.querySelector('caption')?.textContent).toContain('UTC intervals');
-    expect(table.querySelectorAll('th[scope="col"]')).toHaveLength(4);
-    expect(fixture.nativeElement.textContent).toContain('Stale');
-    expect(fixture.nativeElement.textContent).toContain('Stale at fetch');
-    expect(fixture.nativeElement.textContent).toContain('last successful snapshot');
-    expect(fixture.nativeElement.textContent).toContain('Fetched Sun, 26 Oct 2025');
-    expect(fixture.nativeElement.textContent).toContain('00:58 BST London time');
+  it('labels the chart and its units without rendering the removed data table', () => {
+    const chart = fixture.nativeElement.querySelector('.forecast-chart') as HTMLElement;
+    expect(chart.getAttribute('aria-label')).toBe('Energy forecast chart');
+    expect(chart.querySelector('canvas')?.getAttribute('aria-hidden')).toBe('true');
+    expect(fixture.nativeElement.textContent).toContain('Intensity forecast (gCO2/kWh)');
+    expect(fixture.nativeElement.querySelector('details')).toBeNull();
+    expect(fixture.nativeElement.querySelector('table')).toBeNull();
   });
 
   it('highlights a recommendation only for the same region, duration and visible future range', () => {
@@ -229,9 +222,10 @@ describe('EnergyForecastChartComponent', () => {
     fixture.componentRef.setInput('state', { kind: 'ready', data: freshAtFetch });
     fixture.componentRef.setInput('now', Date.parse('2025-10-26T00:03:00Z'));
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Fresh at fetch');
-    expect(fixture.nativeElement.textContent).toContain('Fetched 5 minutes ago');
-    expect(fixture.nativeElement.textContent).toContain('A refresh is recommended');
+    expect(component.forecastSnapshotExpired).toBe(false);
+    expect(fixture.nativeElement.textContent).not.toContain('Fresh at fetch');
+    expect(fixture.nativeElement.textContent).not.toContain('Fetched 5 minutes ago');
+    expect(fixture.nativeElement.textContent).not.toContain('A refresh is recommended');
 
     const boundaryForecast = forecast();
     boundaryForecast.generation.freshness = 'FRESH';
@@ -248,7 +242,8 @@ describe('EnergyForecastChartComponent', () => {
     fixture.componentRef.setInput('now', Date.parse('2025-10-26T01:00:00Z'));
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Historical forecast snapshot');
-    expect(fixture.nativeElement.textContent).toContain('not the current grid');
+    expect(fixture.nativeElement.textContent).not.toContain('not the current grid');
+    expect(fixture.nativeElement.textContent).not.toContain('A refresh is recommended');
     expect(component.recommendationRange).toBeNull();
   });
 

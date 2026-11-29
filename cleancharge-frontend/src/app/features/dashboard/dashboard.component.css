@@ -10,7 +10,7 @@
 .analysis-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(310px, 0.85fr);
-  align-items: start;
+  align-items: stretch;
   gap: clamp(1rem, 2vw, 1.5rem);
   min-width: 0;
 }
@@ -46,32 +46,6 @@
 .section-heading h2 { margin: 0; font-size: clamp(1.1rem, 1.7vw, 1.4rem); letter-spacing: -0.025em; }
 
 .section-heading { margin-bottom: 1rem; }
-.section-heading__aside { max-width: 360px; margin: 0; color: var(--cc-muted); font-size: 0.72rem; text-align: right; }
-.section-heading__actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem; }
-.daily-provenance {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.25rem 0.55rem;
-  margin: -0.25rem 0 0.9rem;
-  color: var(--cc-muted);
-  font-size: 0.68rem;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.5;
-}
-
-.quality-inline {
-  padding: 0.15rem 0.4rem;
-  border-radius: 999px;
-  color: #72e4bc;
-  background: rgba(16, 185, 129, 0.11);
-  font-size: 0.62rem;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.quality-inline--stale { color: #f8dc7a; background: rgba(250, 204, 21, 0.1); }
-
 .day-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.85rem; margin-top: 0.9rem; }
 
 .state-message {
@@ -118,7 +92,5 @@
 
 @media (max-width: 480px) {
   .section-heading { align-items: flex-start; flex-direction: column; }
-  .section-heading__aside { text-align: left; }
-  .section-heading__actions { align-items: flex-start; flex-direction: column; }
   .state-message { align-items: flex-start; flex-direction: column; }
 }

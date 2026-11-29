@@ -22,7 +22,6 @@ describe('ChargingPlannerComponent', () => {
     fixture = TestBed.createComponent(ChargingPlannerComponent);
     component = fixture.componentInstance;
     component.regionId = 13;
-    component.regionName = 'London';
     component.hours = 2;
     component.now = Date.parse('2030-01-01T10:00:00Z');
   });
@@ -42,7 +41,7 @@ describe('ChargingPlannerComponent', () => {
     expect(params.get('coverageStatus')).toBe('PARTIAL');
     expect(params.get('freshness')).toBe('STALE');
     expect(fixture.nativeElement.textContent).toContain('partial forecast coverage');
-    expect(fixture.nativeElement.textContent).toContain('may be stale');
+    expect(fixture.nativeElement.textContent).not.toContain('may be stale');
     expect(fixture.nativeElement.textContent).toContain('not a charger-specific forecast');
   });
 
@@ -72,12 +71,11 @@ describe('ChargingPlannerComponent', () => {
 
   it('omits region ID for a national recommendation and keeps the national scope explicit', () => {
     component.regionId = null;
-    component.regionName = 'Great Britain · National';
     component.state = { kind: 'ready', data: availableWindow({ region: 'NATIONAL', regionId: null, coverageStatus: 'COMPLETE', freshness: 'FRESH' }) };
     fixture.detectChanges();
     expect(component.canBookWindow).toBe(true);
     const link = fixture.nativeElement.querySelector('.book-window-button') as HTMLAnchorElement;
     expect(new URL(link.href, 'http://localhost').searchParams.has('regionId')).toBe(false);
-    expect(fixture.nativeElement.textContent).toContain('not a charger-specific forecast');
+    expect(fixture.nativeElement.textContent).not.toContain('not a charger-specific forecast');
   });
 });

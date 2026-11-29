@@ -10,40 +10,7 @@
         <p class="section-eyebrow">Daily generation</p>
         <h2 id="daily-title">{{ dailySnapshotHeading }}</h2>
       </div>
-      <div class="section-heading__actions">
-        <p class="section-heading__aside">Clean share: biomass · nuclear · hydro · wind · solar</p>
-        @if (dailyData) {
-          <button type="button" class="retry-button" (click)="retryDaily()">Refresh energy data</button>
-        }
-      </div>
     </header>
-
-    @if (dailySnapshotIsStale) {
-      <p class="state-message state-message--partial" role="status">
-        @if (displayDates.length > 0) {
-          These dates are from a snapshot dated {{ displayDates[0] }} and do not represent today's forecast.
-        } @else {
-          The snapshot timestamp is invalid, so these dates cannot be confirmed as today's forecast.
-        }
-      </p>
-    }
-
-    @if (dailyData; as provenanceData) {
-      <p class="daily-provenance">
-        Generation fetched
-        @if (provenanceData.generationProvenance; as generationSource) {
-          {{ formatLondonInstant(generationSource.fetchedAt) }} London time
-        } @else {
-          time unavailable
-        }
-        @if (provenanceData.intensityProvenance; as intensitySource) {
-          <span>· Carbon intensity fetched {{ formatLondonInstant(intensitySource.fetchedAt) }} London time</span>
-        }
-        @if (provenanceData.freshness === 'STALE') {
-          <span class="quality-inline quality-inline--stale">Stale snapshot</span>
-        }
-      </p>
-    }
 
     @if (dailyState.kind === 'connecting' || dailyState.kind === 'loading') {
       <p class="state-message" role="status">Connecting to the energy data provider…</p>
@@ -82,7 +49,6 @@
       [hours]="selectedHours"
       [state]="plannerState"
       [regionId]="selectedRegionId"
-      [regionName]="selectedRegionName"
       [now]="now"
       (hoursChange)="onHoursChange($event)"
       (retry)="retryPlanner()">

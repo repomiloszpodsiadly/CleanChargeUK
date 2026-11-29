@@ -56,20 +56,18 @@
         }
 
         @if (plannerHandoff; as handoff) {
-          <aside class="planner-handoff-notice" [class.planner-handoff-notice--warning]="!handoff.valid || handoff.freshness === 'STALE' || handoff.coverageStatus === 'PARTIAL'" role="note">
+          <aside class="planner-handoff-notice" [class.planner-handoff-notice--warning]="!handoff.valid || handoff.coverageStatus === 'PARTIAL'" role="note">
             <div class="planner-handoff-notice__heading"><strong>Planner handoff · {{ handoff.scopeLabel }}</strong>
-              @if (handoff.valid) { <span>{{ handoff.coverageStatus }} coverage · {{ handoff.freshness }} fetch</span> }
+              @if (handoff.valid) { <span>{{ handoff.coverageStatus }} coverage</span> }
             </div>
             <p>{{ plannerHandoffNotice }}</p>
             @if (handoff.coverageStatus === 'PARTIAL') { <small>The recommendation was selected from incomplete forecast intervals.</small> }
-            @if (handoff.freshness === 'STALE') { <small>The forecast snapshot was stale when the recommendation was shown.</small> }
           </aside>
         }
 
         <section class="calendar-section" aria-labelledby="calendar-title">
           <div class="calendar-heading">
             <div><p class="reservations-eyebrow">London time · Europe/London</p><h3 id="calendar-title">Choose a start time</h3></div>
-            <button type="button" class="today-button" (click)="goToToday()" [disabled]="createPending">Today</button>
           </div>
           <div class="date-navigation">
             <button type="button" class="day-step" (click)="changeDay(-1)" [disabled]="createPending" aria-label="Previous London day">‹</button>
@@ -137,11 +135,12 @@
               <span>{{ durationHours }} elapsed {{ durationHours === 1 ? 'hour' : 'hours' }} · {{ selectedOffsetLabel || 'London time' }}</span>
             </div>
           }
-          <div class="candidate-status" [class.candidate-status--free]="candidateState === 'free'" [class.candidate-status--busy]="candidateState === 'busy'">
-            @if (candidateState === 'free') { <span>Availability confirmed for the full interval.</span> }
-            @else if (candidateState === 'busy') { <span>This full interval overlaps a confirmed reservation.</span> }
-            @else { <span>Availability for the full interval is not known. Unknown is not free.</span> }
-          </div>
+          @if (candidateState !== 'unknown') {
+            <div class="candidate-status" [class.candidate-status--free]="candidateState === 'free'" [class.candidate-status--busy]="candidateState === 'busy'">
+              @if (candidateState === 'free') { <span>Availability confirmed for the full interval.</span> }
+              @else { <span>This full interval overlaps a confirmed reservation.</span> }
+            </div>
+          }
           <button type="button" class="primary-button" (click)="createReservation()" [disabled]="!canCreate">
             @if (createPending) { Submitting reservation... } @else { Confirm reservation }
           </button>
@@ -171,7 +170,7 @@
       } @else if (historyState === 'error') {
         <div class="reservation-notice reservation-notice--error" role="alert"><span>{{ historyError }}</span><button type="button" class="secondary-button" (click)="retryHistory()">Retry history</button></div>
       } @else if (historyItems.length === 0 && historyState === 'ready') {
-        <div class="empty-history"><span aria-hidden="true">↗</span><strong>No reservations yet</strong><p>Your confirmed bookings will appear here. Cancelled reservations stay in this history.</p></div>
+        <div class="empty-history"><span aria-hidden="true">↗</span><strong>No reservations yet</strong><p>Your bookings will appear here.</p></div>
       } @else {
         <p class="history-summary">{{ upcomingReservationCount }} upcoming · {{ historyTotal }} total</p>
         <ul class="reservation-list" aria-label="Your reservations">
@@ -182,14 +181,11 @@
               </div>
               <p>{{ formatInstant(reservation.startAt) }}</p>
               <p class="reservation-card__end">Ends {{ formatInstant(reservation.endAt) }} · {{ reservation.durationHours }} elapsed {{ reservation.durationHours === 1 ? 'hour' : 'hours' }}</p>
-              @if (reservation.status === 'CONFIRMED' && isUpcoming(reservation)) {
-                <button type="button" class="cancel-link" (click)="askToCancel(reservation)" [disabled]="cancelPendingId !== null || uncertainCancelId !== null">Cancel reservation</button>
-              }
-              @if (cancelTarget?.id === reservation.id) {
-                <div class="cancel-confirm" role="group" aria-label="Confirm reservation cancellation">
-                  <p>Cancel {{ displayChargerName(reservation.chargerName) }} from {{ formatInstant(reservation.startAt) }} to {{ formatInstant(reservation.endAt) }}?</p>
-                  <div><button type="button" class="danger-button" (click)="cancelReservation()" [disabled]="cancelPendingId === reservation.id || uncertainCancelId !== null">{{ cancelPendingId === reservation.id ? 'Cancelling...' : 'Confirm cancellation' }}</button>
-                    <button type="button" class="secondary-button" (click)="clearCancelConfirmation()" [disabled]="cancelPendingId !== null || uncertainCancelId !== null">Keep reservation</button></div>
+              <button type="button" class="delete-link" (click)="askToDelete(reservation)" [disabled]="deletePendingId !== null || uncertainDeleteId !== null">Delete reservation</button>
+              @if (deleteTarget?.id === reservation.id) {
+                <div class="delete-confirm" role="group" aria-label="Confirm deleting reservation">
+                  <div><button type="button" class="danger-button" (click)="deleteReservation()" [disabled]="deletePendingId === reservation.id || uncertainDeleteId !== null">{{ deletePendingId === reservation.id ? 'Deleting...' : 'Delete reservation' }}</button>
+                    <button type="button" class="secondary-button" (click)="clearDeleteConfirmation()" [disabled]="deletePendingId !== null || uncertainDeleteId !== null">Keep reservation</button></div>
                 </div>
               }
             </li>
@@ -198,14 +194,14 @@
         @if (historyError) { <p class="field-error" role="alert">{{ historyError }}</p> }
         @if (historyPage + 1 < historyTotalPages) { <button type="button" class="secondary-button load-more" (click)="loadMoreReservations()" [disabled]="historyState === 'loading'">Load more reservations</button> }
       }
-      @if (cancelMessage) {
-        <div class="action-message" [class.action-message--warning]="cancelUncertain" [attr.role]="cancelUncertain ? 'alert' : 'status'">
-          <span>{{ cancelMessage }}</span>
-          @if (cancelUncertain) {
-            @if (!uncertainCancelNeedsAcknowledgement && sessionState === 'ready') {
+      @if (deleteMessage) {
+        <div class="action-message" [class.action-message--warning]="deleteUncertain" [attr.role]="deleteUncertain ? 'alert' : 'status'">
+          <span>{{ deleteMessage }}</span>
+          @if (deleteUncertain) {
+            @if (!uncertainDeleteNeedsAcknowledgement && sessionState === 'ready') {
               <button type="button" class="secondary-button" (click)="retryHistory()">Check booking status</button>
             }
-            <button type="button" class="secondary-button" (click)="acknowledgeUnknownCancel()">Acknowledge unknown result</button>
+            <button type="button" class="secondary-button" (click)="acknowledgeUnknownDelete()">Acknowledge and retry deletion</button>
           }
         </div>
       }

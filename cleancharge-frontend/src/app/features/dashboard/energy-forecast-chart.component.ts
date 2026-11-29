@@ -8,7 +8,7 @@ import {
   OptimalWindowResponse,
   ResourceState,
 } from '../../core/models/energy.model';
-import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
+import { FORECAST_MAXIMUM_AGE_MS } from '../../shared/forecast-freshness';
 import { formatLondonInstant, parseLondonInstant } from '../../shared/london-time';
 
 type LineValue = number | null;
@@ -61,14 +61,6 @@ export class EnergyForecastChartComponent implements OnChanges, OnDestroy {
     return 'data' in this.state ? this.state.data : null;
   }
 
-  get generationMetadata(): ForecastMetricMetadata | null {
-    return this.data?.generation ?? null;
-  }
-
-  get intensityMetadata(): ForecastMetricMetadata | null {
-    return this.data?.intensity ?? null;
-  }
-
   get recommendationRange(): { startIndex: number; endIndex: number } | null {
     const forecast = this.data;
     if (forecast === null || this.plannerState.kind !== 'ready') return null;
@@ -104,40 +96,12 @@ export class EnergyForecastChartComponent implements OnChanges, OnDestroy {
     return formatLondonInstant(value);
   }
 
-  formatMetricTime(value: string | null): string {
-    return value === null ? 'Fetch time unavailable' : `Fetched ${formatLondonInstant(value)} London time`;
-  }
-
-  formatMetricAge(value: string | null): string {
-    const fetchedAt = value === null ? null : parseLondonInstant(value);
-    if (fetchedAt === null) return 'Age unavailable';
-    const ageMinutes = Math.max(0, Math.floor((this.now - fetchedAt) / 60_000));
-    if (ageMinutes === 0) return 'Fetched just now';
-    if (ageMinutes < 60) return `Fetched ${ageMinutes} ${ageMinutes === 1 ? 'minute' : 'minutes'} ago`;
-    const ageHours = Math.floor(ageMinutes / 60);
-    const remainingMinutes = ageMinutes % 60;
-    return `Fetched ${ageHours} ${ageHours === 1 ? 'hour' : 'hours'}${remainingMinutes === 0 ? '' : ` ${remainingMinutes} min`} ago`;
-  }
-
-  freshnessLabel(freshness: ForecastMetricMetadata['freshness']): string {
-    if (freshness === 'STALE') return 'Stale at fetch';
-    if (freshness === 'FRESH') return 'Fresh at fetch';
-    return 'Freshness unavailable';
-  }
-
   get forecastSnapshotExpired(): boolean {
     const forecast = this.data;
     if (forecast === null) return false;
     const timelineEnd = parseLondonInstant(forecast.to);
     if (timelineEnd !== null && this.now >= timelineEnd) return true;
     return this.metricExpired(forecast.generation) || this.metricExpired(forecast.intensity);
-  }
-
-  get refreshRecommended(): boolean {
-    const forecast = this.data;
-    if (forecast === null) return false;
-    return this.metricNeedsRefresh(forecast.generation)
-      || this.metricNeedsRefresh(forecast.intensity);
   }
 
   retryChart(): void {
@@ -238,12 +202,6 @@ export class EnergyForecastChartComponent implements OnChanges, OnDestroy {
     return fetchedAt !== null && this.now - fetchedAt > FORECAST_MAXIMUM_AGE_MS;
   }
 
-  private metricNeedsRefresh(metadata: ForecastMetricMetadata): boolean {
-    if (metadata.fetchedAt === null) return false;
-    const fetchedAt = parseLondonInstant(metadata.fetchedAt);
-    return fetchedAt !== null && this.now - fetchedAt >= FORECAST_REFRESH_AFTER_MS;
-  }
-
   private updateChart(): void {
     if (this.chart === null) return;
     const data = this.data;
@@ -268,19 +226,6 @@ export class EnergyForecastChartComponent implements OnChanges, OnDestroy {
         borderColor: '#38bdf8',
         backgroundColor: '#38bdf8',
         borderWidth: 2,
-        pointRadius: 0,
-        pointHoverRadius: 4,
-        tension: 0.2,
-        spanGaps: false,
-      },
-      {
-        label: 'Carbon intensity actual',
-        data: data.slots.map((slot) => slot.carbonIntensity?.actual ?? null),
-        yAxisID: 'y1',
-        borderColor: '#a78bfa',
-        backgroundColor: '#a78bfa',
-        borderWidth: 2,
-        borderDash: [6, 4],
         pointRadius: 0,
         pointHoverRadius: 4,
         tension: 0.2,
