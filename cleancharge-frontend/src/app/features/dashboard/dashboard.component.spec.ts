@@ -1,5 +1,6 @@
 import { Component, EventEmitter, Output } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { ActivatedRoute } from '@angular/router';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
@@ -19,6 +20,7 @@ import { DashboardComponent } from './dashboard.component';
   template: '',
 })
 class RegionalEnergyExperienceStub {
+  @Output() regionSelected = new EventEmitter<number>();
   @Output() planInRegion = new EventEmitter<number>();
 }
 
@@ -162,9 +164,24 @@ describe('DashboardComponent', () => {
     expect(component.forecastState.kind).toBe('partial');
     expect(component.forecastData?.slots).toHaveLength(96);
     expect(component.displayDates).toEqual(['2025-01-01', '2025-01-02', '2025-01-03']);
-    expect(fixture.nativeElement.textContent).toContain('Comparison is limited by incomplete coverage');
+    expect(fixture.nativeElement.textContent).not.toContain('incomplete provider coverage');
+    expect(fixture.nativeElement.textContent).not.toContain('Comparison is limited by incomplete coverage');
+    expect(fixture.nativeElement.textContent).toContain('Partial');
+    expect(fixture.nativeElement.textContent).toContain('12 / 48 slots');
     expect(fixture.nativeElement.textContent).toContain('Forecast coverage');
     expect(fixture.nativeElement.textContent).toContain('Best window among the available forecast data');
+  });
+
+  it('places the regional map first without a redundant snapshot or region selector', () => {
+    const overview = fixture.nativeElement.querySelector('.overview') as HTMLElement;
+    const map = overview.children.item(0);
+
+    expect(map?.tagName.toLowerCase()).toBe('app-regional-energy-experience');
+    expect(overview.querySelector('.overview__eyebrow')).toBeNull();
+    expect(overview.querySelector('.overview__planner-link')).toBeNull();
+    expect(overview.querySelector('.current-card')).toBeNull();
+    expect(overview.querySelector('#energy-region')).toBeNull();
+    expect(overview.querySelector('.daily-section')).not.toBeNull();
   });
 
   it('applies a valid planner region handoff and safely ignores an unsupported query ID', () => {
@@ -226,6 +243,7 @@ describe('DashboardComponent', () => {
   it('keeps a valid zero distinct from an unavailable day and never substitutes the current mix', () => {
     const cards = fixture.nativeElement.querySelectorAll('app-energy-day-card');
     expect(cards).toHaveLength(3);
+    expect(cards[0].querySelector('.day-card__eyebrow')?.textContent).toContain('Great Britain · National');
     expect(cards[0].textContent).toContain('0%');
     expect(cards[0].textContent).toContain('Wind');
     expect(cards[1].textContent).toContain('No valid generation data for this date');
@@ -251,9 +269,11 @@ describe('DashboardComponent', () => {
 
     expect(component.dailyState.kind).toBe('connecting');
     lastA.next(partialDaily('latest-A'));
+    fixture.detectChanges();
     expect(component.dailyState.kind).toBe('partial');
     expect(component.dailyData?.source).toBe('latest-A');
     expect(component.selectedRegionId).toBe(13);
+    expect(fixture.nativeElement.querySelector('.day-card__eyebrow')?.textContent).toContain('London');
   });
 
   it('recovers after an error and explicit retry repeats the same selection', () => {
@@ -346,30 +366,6 @@ describe('DashboardComponent', () => {
 
     expect(component.displayDates).toEqual(['2025-07-02', '2025-07-03', '2025-07-04']);
     expect(component.formatLondonInstant('2025-01-01T13:00:00Z')).toContain('13:00');
-  });
-
-  it('expires the current mix exactly when its half-hour ends without making another request', () => {
-    vi.setSystemTime(new Date('2030-01-01T10:15:00Z'));
-    const snapshot = partialDaily();
-    snapshot.asOf = '2030-01-01T10:00:00Z';
-    apiMock.getDaily.mockReturnValue(of(snapshot));
-    component.retryDaily();
-    fixture.detectChanges();
-
-    expect(component.currentSnapshotExpired).toBe(false);
-    expect(fixture.nativeElement.textContent).toContain('Current half-hour snapshot');
-    const dailyCalls = apiMock.getDaily.mock.calls.length;
-    const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
-
-    vi.advanceTimersByTime(15 * 60 * 1000);
-    fixture.detectChanges();
-
-    expect(component.now).toBe(Date.parse('2030-01-01T10:30:00Z'));
-    expect(component.currentSnapshotExpired).toBe(true);
-    expect(fixture.nativeElement.textContent).toContain('Historical half-hour snapshot');
-    expect(fixture.nativeElement.textContent).toContain('not the current grid mix');
-    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
-    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
   });
 
   it('relabels daily snapshot dates at London midnight', () => {
@@ -472,13 +468,16 @@ describe('DashboardComponent', () => {
     expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
   });
 
-  it('uses the accessible native selector to request a catalog region', () => {
-    const select = fixture.nativeElement.querySelector('#energy-region') as HTMLSelectElement;
-    select.value = '13';
-    select.dispatchEvent(new Event('change'));
-
+  it('keeps the regional map as the only region-selection entry point on Overview', () => {
+    expect(fixture.nativeElement.querySelector('#energy-region')).toBeNull();
+    expect(fixture.nativeElement.querySelector('app-regional-energy-experience')).not.toBeNull();
+    component.onHoursChange(5);
+    vi.advanceTimersByTime(200);
+    const map = fixture.debugElement.query(By.directive(RegionalEnergyExperienceStub)).componentInstance as RegionalEnergyExperienceStub;
+    map.regionSelected.emit(13);
     expect(apiMock.getDaily).toHaveBeenLastCalledWith(13);
-    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(3, 13);
+    expect(apiMock.getForecast).toHaveBeenLastCalledWith(13);
+    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(5, 13);
   });
 
   it('debounces rapid slider movement to one request for the final duration', () => {

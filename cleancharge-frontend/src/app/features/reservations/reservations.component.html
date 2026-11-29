@@ -1,28 +1,23 @@
 <section class="reservations-page" aria-labelledby="reservations-title">
   <header class="reservations-header">
     <div>
-      <p class="reservations-eyebrow">Private to this browser</p>
       <h1 id="reservations-title">Charging reservations</h1>
-      <p>Choose a demo charger and a London start time. The booking service confirms every reservation.</p>
+      <p>Choose a charger and a London start time. The booking service confirms every reservation.</p>
     </div>
-    <span class="demo-badge">DEMO · NO PAYMENT</span>
   </header>
 
   @if (sessionState === 'loading') {
-    <p class="reservation-notice" role="status"><span class="reservation-spinner" aria-hidden="true"></span>Starting a private anonymous booking session...</p>
+    <p class="reservation-notice" role="status"><span class="reservation-spinner" aria-hidden="true"></span>Starting booking session...</p>
   } @else if (sessionState === 'error') {
     <div class="reservation-notice reservation-notice--error" role="alert">
-      <span>{{ sessionError || 'The anonymous booking session could not be started.' }}</span>
+      <span>{{ sessionError || 'The booking session could not be started.' }}</span>
       <button type="button" class="secondary-button" (click)="retrySession()">Retry session setup</button>
     </div>
   } @else if (sessionState === 'expired') {
     <div class="reservation-notice reservation-notice--error" role="alert">
-      <span>{{ sessionError }} Starting a new session creates a new anonymous identity; reservations tied to a lost cookie cannot be recovered.</span>
-      <button type="button" class="secondary-button" (click)="retrySession()">Start a new anonymous session</button>
+      <span>{{ sessionError }}</span>
+      <button type="button" class="secondary-button" (click)="retrySession()">Start a new session</button>
     </div>
-  }
-  @if (sessionState === 'ready' && sessionExpiryAt) {
-    <p class="reservation-notice reservation-notice--warning" role="note">This private browser identity expires {{ formatInstant(sessionExpiryAt) }}. Deleting its cookies or letting it expire removes access to its reservation history; there is no account recovery.</p>
   }
 
   @if (invalidChargerId) {
@@ -39,25 +34,24 @@
       <div class="panel-heading"><div><p class="reservations-eyebrow">New booking</p><h2 id="booking-title">Select a charger and time</h2></div><span class="panel-step">01</span></div>
 
       @if (chargersState === 'loading') {
-        <p class="inline-status" role="status">Loading active demo chargers...</p>
+        <p class="inline-status" role="status">Loading active chargers...</p>
       } @else if (chargers.length === 0 && chargersState === 'ready') {
-        <p class="inline-status">No active demo chargers are available in the catalogue.</p>
+        <p class="inline-status">No active chargers are available in the catalogue.</p>
       } @else if (chargers.length > 0) {
         <label class="form-field">Charger
           <select [value]="selectedChargerId" (change)="selectCharger($event)" [disabled]="createPending" aria-label="Select a charging station">
-              <option value="" disabled>Select a demo charger...</option>
+              <option value="" disabled>Select a charger...</option>
             @for (charger of chargers; track charger.id) {
-              <option [value]="charger.id">{{ charger.name }} · {{ charger.locality }} · {{ charger.powerKw }} kW</option>
+              <option [value]="charger.id">{{ displayChargerName(charger.name) }} · {{ charger.locality }} · {{ charger.powerKw }} kW</option>
             }
           </select>
         </label>
 
         @if (selectedCharger; as charger) {
-          <article class="selected-charger" aria-label="Selected demo charger">
-            <div class="selected-charger__title"><strong>{{ charger.name }}</strong><span>DEMO</span></div>
+          <article class="selected-charger" aria-label="Selected charger">
+            <div class="selected-charger__title"><strong>{{ displayChargerName(charger.name) }}</strong></div>
             <p>{{ charger.locality }} · DNO {{ charger.regionId }}</p>
             <div class="selected-charger__specs"><span>{{ charger.powerKw }} kW</span><span>{{ charger.connector === 'TYPE_2' ? 'Type 2' : 'CCS2' }} · {{ charger.chargingType }}</span></div>
-            <small>Demo only — no physical charging or payment.</small>
           </article>
         }
 
@@ -149,12 +143,8 @@
             @else { <span>Availability for the full interval is not known. Unknown is not free.</span> }
           </div>
           <button type="button" class="primary-button" (click)="createReservation()" [disabled]="!canCreate">
-            @if (createPending) { Submitting reservation... } @else { Confirm demo reservation }
+            @if (createPending) { Submitting reservation... } @else { Confirm reservation }
           </button>
-          <p class="booking-disclaimer">No physical charging or payment takes place. Duration is elapsed time; London clock changes do not shorten or extend it.</p>
-          @if (selectedBookingOutlivesSession && sessionExpiryAt && selectedEndAt) {
-            <p class="reservation-notice reservation-notice--warning" role="note">This booking ends after the browser identity expires at {{ formatInstant(sessionExpiryAt) }}. It may remain booked, but this browser may no longer be able to view or cancel it.</p>
-          }
           @if (createMessage) {
             <div class="action-message" [class.action-message--success]="createMessageKind === 'success'" [class.action-message--warning]="createMessageKind === 'warning'"
               [class.action-message--error]="createMessageKind === 'error'" [attr.role]="createMessageKind === 'error' ? 'alert' : 'status'">
@@ -173,21 +163,21 @@
     </section>
 
     <section class="history-panel" aria-labelledby="history-title">
-      <div class="panel-heading"><div><p class="reservations-eyebrow">Anonymous browser history</p><h2 id="history-title">My Reservations</h2></div><span class="history-count">{{ historyItems.length }} shown</span></div>
+      <div class="panel-heading"><div><p class="reservations-eyebrow">Reservation history</p><h2 id="history-title">My Reservations</h2></div><span class="history-count">{{ historyItems.length }} shown</span></div>
       @if (sessionState === 'ready' && historyState === 'loading' && historyItems.length === 0) {
-        <p class="inline-status" role="status">Loading your private reservation history...</p>
+        <p class="inline-status" role="status">Loading reservations...</p>
       } @else if (sessionState !== 'ready') {
-        <p class="inline-status">Your private reservation history appears after the browser session is ready.</p>
+        <p class="inline-status">Reservation history will appear when the session is ready.</p>
       } @else if (historyState === 'error') {
         <div class="reservation-notice reservation-notice--error" role="alert"><span>{{ historyError }}</span><button type="button" class="secondary-button" (click)="retryHistory()">Retry history</button></div>
       } @else if (historyItems.length === 0 && historyState === 'ready') {
         <div class="empty-history"><span aria-hidden="true">↗</span><strong>No reservations yet</strong><p>Your confirmed bookings will appear here. Cancelled reservations stay in this history.</p></div>
       } @else {
-        <p class="history-summary">{{ upcomingReservationCount }} upcoming · {{ historyTotal }} total in this browser session</p>
+        <p class="history-summary">{{ upcomingReservationCount }} upcoming · {{ historyTotal }} total</p>
         <ul class="reservation-list" aria-label="Your reservations">
           @for (reservation of historyItems; track reservation.id) {
             <li class="reservation-card" [class.reservation-card--cancelled]="reservation.status === 'CANCELLED'">
-              <div class="reservation-card__heading"><strong>{{ reservation.chargerName }}</strong>
+              <div class="reservation-card__heading"><strong>{{ displayChargerName(reservation.chargerName) }}</strong>
                 <span class="reservation-status" [class.reservation-status--cancelled]="reservation.status === 'CANCELLED'">{{ reservation.status === 'CANCELLED' ? 'Cancelled' : isUpcoming(reservation) ? 'Upcoming' : 'Completed' }}</span>
               </div>
               <p>{{ formatInstant(reservation.startAt) }}</p>
@@ -197,7 +187,7 @@
               }
               @if (cancelTarget?.id === reservation.id) {
                 <div class="cancel-confirm" role="group" aria-label="Confirm reservation cancellation">
-                  <p>Cancel {{ reservation.chargerName }} from {{ formatInstant(reservation.startAt) }} to {{ formatInstant(reservation.endAt) }}?</p>
+                  <p>Cancel {{ displayChargerName(reservation.chargerName) }} from {{ formatInstant(reservation.startAt) }} to {{ formatInstant(reservation.endAt) }}?</p>
                   <div><button type="button" class="danger-button" (click)="cancelReservation()" [disabled]="cancelPendingId === reservation.id || uncertainCancelId !== null">{{ cancelPendingId === reservation.id ? 'Cancelling...' : 'Confirm cancellation' }}</button>
                     <button type="button" class="secondary-button" (click)="clearCancelConfirmation()" [disabled]="cancelPendingId !== null || uncertainCancelId !== null">Keep reservation</button></div>
                 </div>

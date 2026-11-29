@@ -88,18 +88,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.day-card__comparison,
 .day-card__unavailable {
   margin: 0;
   color: var(--cc-muted);
   font-size: 0.82rem;
   line-height: 1.5;
-}
-
-.day-card__comparison {
-  padding-top: 0.7rem;
-  border-top: 1px solid var(--cc-border);
-  color: #e8c85d;
 }
 
 .day-card__unavailable {

@@ -9,9 +9,13 @@ RUN chmod +x gradlew && ./gradlew --no-daemon :cleancharge-backend:bootJar
 
 FROM eclipse-temurin:21.0.13.1_2-jre-noble
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && update-ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd -r app && useradd -r -g app -s /usr/sbin/nologin app
+    && groupadd -r app \
+    && useradd -r -g app -d /home/app -M -s /usr/sbin/nologin app \
+    && install -d -o root -g root -m 0755 /home/app /home/app/.postgresql \
+    && install -o root -g root -m 0644 /etc/ssl/certs/ca-certificates.crt /home/app/.postgresql/root.crt
 WORKDIR /app
 COPY --from=build /workspace/cleancharge-backend/build/libs/app.jar /app/app.jar
 RUN chown -R app:app /app

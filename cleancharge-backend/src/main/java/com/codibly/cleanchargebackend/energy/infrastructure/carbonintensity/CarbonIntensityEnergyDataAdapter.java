@@ -214,6 +214,10 @@ public class CarbonIntensityEnergyDataAdapter implements EnergyDataPort {
             Map<Instant, CarbonIntensitySlot> intensityByStart = new HashMap<>();
             generation.forEach(slot -> generationByStart.put(slot.from().toInstant(), slot));
             intensity.forEach(slot -> intensityByStart.put(slot.from(), slot));
+            Set<Instant> generationRecoveryStarts = malformedGenerationStarts.getOrDefault(regionId, Set.of());
+            if (!generationRecoveryStarts.isEmpty()) {
+                recoverRegionalGeneration(regionId, generationRecoveryStarts, generationByStart);
+            }
             Set<Instant> starts = new java.util.TreeSet<>();
             starts.addAll(generationByStart.keySet());
             starts.addAll(intensityByStart.keySet());
@@ -232,6 +236,36 @@ public class CarbonIntensityEnergyDataAdapter implements EnergyDataPort {
             throw invalidResponse("Carbon Intensity returned no usable DNO data in the regional batch");
         }
         return List.copyOf(result);
+    }
+
+    private void recoverRegionalGeneration(int regionId, Set<Instant> missingStarts,
+                                           Map<Instant, GenerationSlot> generationByStart) {
+        Instant from = missingStarts.stream().min(Comparator.naturalOrder()).orElseThrow();
+        Instant to = missingStarts.stream().max(Comparator.naturalOrder()).orElseThrow().plusSeconds(1800);
+        int recovered = 0;
+        try {
+            ArrayNode intervals = regionalIntervals(regionId, from, to, "generation");
+            List<GenerationSlot> fallback = mapGeneration(intervals, from, to,
+                    "regional fallback generation");
+            for (GenerationSlot slot : fallback) {
+                Instant start = slot.from().toInstant();
+                if (missingStarts.contains(start) && !generationByStart.containsKey(start)) {
+                    generationByStart.put(start, slot);
+                    recovered++;
+                }
+            }
+        } catch (DependencyUnavailableException exception) {
+            log.warn("Regional generation fallback failed: regionId={}, missingIntervals={}",
+                    regionId, missingStarts.size());
+            return;
+        }
+        if (recovered < missingStarts.size()) {
+            log.warn("Regional generation fallback was incomplete: regionId={}, recoveredIntervals={}, missingIntervals={}",
+                    regionId, recovered, missingStarts.size());
+        } else {
+            log.info("Recovered missing regional generation intervals: regionId={}, recoveredIntervals={}",
+                    regionId, recovered);
+        }
     }
 
     private ArrayNode regionalIntervals(int regionId, Instant from, Instant to, String metric) {

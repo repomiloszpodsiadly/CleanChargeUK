@@ -30,6 +30,10 @@ public record GenerationSlot(
     }
 
     public BigDecimal cleanEnergyShare() {
+        return uncappedCleanEnergyShare().min(BigDecimal.valueOf(100));
+    }
+
+    BigDecimal uncappedCleanEnergyShare() {
         return fuelShare.entrySet().stream()
                 .filter(entry -> entry.getKey().isClean())
                 .map(entry -> BigDecimal.valueOf(entry.getValue()))
