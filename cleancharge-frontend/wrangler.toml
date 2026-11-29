@@ -1,3 +1,6 @@
 name = "cleanchargeuk"
 pages_build_output_dir = "./dist/cleancharge-frontend/browser"
 compatibility_date = "2026-11-25"
+
+[env.production.vars]
+BACKEND_ORIGIN = "https://cleancharge-backend.onrender.com"
