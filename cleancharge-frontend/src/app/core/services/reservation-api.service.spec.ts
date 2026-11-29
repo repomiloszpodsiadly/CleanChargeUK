@@ -1,16 +1,16 @@
-import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClient, withXsrfConfiguration } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, of, throwError } from 'rxjs';
 
 import { Reservation } from '../models/charging.model';
-import { ReservationApiService, isHttpStatus, isUncertainMutationOutcome } from './reservation-api.service';
+import { MutationNotSentError, ReservationApiService, isHttpStatus, isUncertainMutationOutcome } from './reservation-api.service';
 import { SessionService } from './session.service';
 
 describe('ReservationApiService', () => {
   let service: ReservationApiService;
   let http: HttpTestingController;
-  const session = { ensureSession: vi.fn(() => of(undefined)), markExpired: vi.fn() };
+  const session = { generation: 1, ensureSession: vi.fn(() => of(undefined)), markExpired: vi.fn() };
   const reservation: Reservation = {
     id: 'reservation-1', chargerId: 'demo-london-01', chargerName: 'Demo London',
     startAt: '2030-01-01T14:15:00Z', endAt: '2030-01-01T16:15:00Z', durationHours: 2,
@@ -71,7 +71,7 @@ describe('ReservationApiService', () => {
     })).catch((error: unknown) => error);
     http.expectOne('/api/v1/reservations').flush({}, { status: 401, statusText: 'Unauthorized' });
     expect(await failed).toMatchObject({ status: 401 });
-    expect(session.markExpired).toHaveBeenCalledTimes(1);
+    expect(session.markExpired).toHaveBeenCalledWith(1);
     http.expectNone('/api/v1/reservations');
 
     expect(isHttpStatus({ status: 409 }, 409)).toBe(true);
@@ -97,6 +97,174 @@ describe('ReservationApiService', () => {
     const error = await notSent;
     expect(isUncertainMutationOutcome(error)).toBe(false);
     expect(isHttpStatus(error, 503)).toBe(true);
+    http.expectNone('/api/v1/reservations');
+  });
+});
+
+describe('ReservationApiService with the actual SessionService', () => {
+  let service: ReservationApiService;
+  let session: SessionService;
+  let http: HttpTestingController;
+
+  const requestBody = {
+    chargerId: 'demo-london-01', startAt: '2030-01-01T14:15:00Z', durationHours: 2,
+  };
+
+  beforeEach(() => {
+    document.cookie = 'XSRF-TOKEN=csrf-fixture; path=/';
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withXsrfConfiguration({ cookieName: 'XSRF-TOKEN', headerName: 'X-XSRF-TOKEN' })),
+        provideHttpClientTesting(),
+      ],
+    });
+    service = TestBed.inject(ReservationApiService);
+    session = TestBed.inject(SessionService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    http.verify();
+    document.cookie = 'XSRF-TOKEN=; Max-Age=0; path=/';
+  });
+
+  async function establishSession(): Promise<number> {
+    const ready = firstValueFrom(session.bootstrap());
+    http.expectOne('/api/v1/session/csrf').flush(null, { status: 204, statusText: 'No Content' });
+    http.expectOne('/api/v1/session').flush({ expiresAt: '2030-01-31T12:00:00Z' });
+    await ready;
+    return session.generation;
+  }
+
+  async function expireAndReplace(generation: number): Promise<number> {
+    // The current-generation expiration is performed by an authenticated request below.
+    const failure = firstValueFrom(service.getMyReservations()).catch((error: unknown) => error);
+    const request = http.expectOne('/api/v1/reservations?page=0&size=50');
+    request.flush({}, { status: 401, statusText: 'Unauthorized' });
+    await failure;
+    expect(session.state).toBe('expired');
+    expect(session.generation).toBe(generation + 1);
+
+    const recovered = firstValueFrom(session.recoverExpiredSession());
+    http.expectOne('/api/v1/session/csrf').flush(null, { status: 204, statusText: 'No Content' });
+    http.expectOne('/api/v1/session').flush({ expiresAt: '2030-02-01T12:00:00Z' });
+    await recovered;
+    return session.generation;
+  }
+
+  it('T01 expires the current generation when its authenticated request receives 401', async () => {
+    const generation = await establishSession();
+    const failed = firstValueFrom(service.getMyReservations()).catch((error: unknown) => error);
+    http.expectOne('/api/v1/reservations?page=0&size=50')
+      .flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    expect(await failed).toMatchObject({ status: 401 });
+    expect(session.state).toBe('expired');
+    expect(session.generation).toBe(generation + 1);
+  });
+
+  it('T02 ignores a delayed generation A 401 after generation B is ready', async () => {
+    const generationA = await establishSession();
+    const delayed = firstValueFrom(service.getMyReservations()).catch((error: unknown) => error);
+    const delayedRequest = http.expectOne('/api/v1/reservations?page=0&size=50');
+    const generationB = await expireAndReplace(generationA);
+
+    delayedRequest.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    expect(await delayed).toMatchObject({ status: 401 });
+    expect(session.state).toBe('ready');
+    expect(session.generation).toBe(generationB);
+  });
+
+  it('T03 ignores a delayed create 401 from generation A after generation B is ready', async () => {
+    const generationA = await establishSession();
+    const delayed = firstValueFrom(service.createReservation(requestBody)).catch((error: unknown) => error);
+    const delayedRequest = http.expectOne('/api/v1/reservations');
+    expect(delayedRequest.request.method).toBe('POST');
+    const generationB = await expireAndReplace(generationA);
+
+    delayedRequest.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    expect(await delayed).toMatchObject({ status: 401 });
+    expect(session.state).toBe('ready');
+    expect(session.generation).toBe(generationB);
+    http.expectNone('/api/v1/reservations');
+  });
+
+  it('T04 ignores a delayed cancellation 401 from generation A after generation B is ready', async () => {
+    const generationA = await establishSession();
+    const delayed = firstValueFrom(service.cancelReservation('reservation-old-owner'))
+      .catch((error: unknown) => error);
+    const delayedRequest = http.expectOne('/api/v1/reservations/reservation-old-owner/cancel');
+    expect(delayedRequest.request.method).toBe('POST');
+    const generationB = await expireAndReplace(generationA);
+
+    delayedRequest.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    expect(await delayed).toMatchObject({ status: 401 });
+    expect(session.state).toBe('ready');
+    expect(session.generation).toBe(generationB);
+    http.expectNone('/api/v1/reservations/reservation-old-owner/cancel');
+  });
+
+  it('T05 keeps a replacement identity ready after a delayed private-history 401', async () => {
+    const generationA = await establishSession();
+    const delayed = firstValueFrom(service.getMyReservations(1, 50)).catch((error: unknown) => error);
+    const delayedRequest = http.expectOne('/api/v1/reservations?page=1&size=50');
+    const generationB = await expireAndReplace(generationA);
+
+    delayedRequest.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    expect(await delayed).toMatchObject({ status: 401 });
+    expect(session.state).toBe('ready');
+    expect(session.generation).toBe(generationB);
+  });
+
+  it('T06 captures the generation only after session bootstrap and dispatches once', async () => {
+    const expired = vi.spyOn(session, 'markExpired');
+    const failed = firstValueFrom(service.createReservation(requestBody)).catch((error: unknown) => error);
+    http.expectOne('/api/v1/session/csrf').flush(null, { status: 204, statusText: 'No Content' });
+    const bootstrap = http.expectOne('/api/v1/session');
+    expect(bootstrap.request.method).toBe('POST');
+    bootstrap.flush({ expiresAt: '2030-01-31T12:00:00Z' });
+    const dispatchedGeneration = session.generation;
+    const request = http.expectOne('/api/v1/reservations');
+    expect(request.request.method).toBe('POST');
+    request.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    expect(await failed).toMatchObject({ status: 401 });
+    expect(expired).toHaveBeenCalledWith(dispatchedGeneration);
+    expect(session.state).toBe('expired');
+    http.expectNone('/api/v1/reservations');
+  });
+
+  it('T07 does not dispatch a reservation mutation when bootstrap fails', async () => {
+    const failed = firstValueFrom(service.createReservation(requestBody)).catch((error: unknown) => error);
+    http.expectOne('/api/v1/session/csrf').flush('unavailable', { status: 503, statusText: 'Unavailable' });
+
+    expect(await failed).toBeInstanceOf(MutationNotSentError);
+    expect(session.state).toBe('error');
+    http.expectNone('/api/v1/session');
+    http.expectNone('/api/v1/reservations');
+  });
+
+  it('T08 keeps network and server failures uncertain after exactly one dispatched write', async () => {
+    await establishSession();
+    const failed = firstValueFrom(service.createReservation(requestBody)).catch((error: unknown) => error);
+    const request = http.expectOne('/api/v1/reservations');
+    request.flush({}, { status: 503, statusText: 'Unavailable' });
+
+    expect(isUncertainMutationOutcome(await failed)).toBe(true);
+    http.expectNone('/api/v1/reservations');
+  });
+
+  it('T09 does not replay a failed POST', async () => {
+    await establishSession();
+    const failed = firstValueFrom(service.createReservation(requestBody)).catch((error: unknown) => error);
+    const request = http.expectOne('/api/v1/reservations');
+    request.flush({}, { status: 502, statusText: 'Bad Gateway' });
+
+    expect(await failed).toMatchObject({ status: 502 });
     http.expectNone('/api/v1/reservations');
   });
 });

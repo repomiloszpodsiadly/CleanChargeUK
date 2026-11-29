@@ -144,6 +144,26 @@ class SessionSecurityIntegrationTest {
     }
 
     @Test
+    void authenticatedHistoryDoesNotClearCsrfCookieNeededForTheNextWrite() throws Exception {
+        Cookie csrf = csrfCookie();
+        Cookie session = postSession(csrf, null).andReturn().getResponse().getCookie("CCUK_SESSION");
+        assertNotNull(session);
+
+        MvcResult history = mockMvc.perform(get("/api/v1/reservations").cookie(csrf, session))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn();
+
+        assertTrue(history.getResponse().getHeaders("Set-Cookie").stream()
+                        .noneMatch(cookie -> cookie.startsWith("XSRF-TOKEN=")
+                                && cookie.matches("(?i).*;\\s*max-age=0(?:;.*)?")),
+                "an authenticated read must not expire the browser's CSRF cookie");
+        mockMvc.perform(post("/api/v1/session").header("Origin", ALLOWED_ORIGIN)
+                        .cookie(csrf, session).header("X-XSRF-TOKEN", csrf.getValue()))
+                .andExpect(status().isOk());
+    }
+
+    @Test
     void missingInvalidAndExpiredSessionsCannotReadPrivateRoutesAndExpiredBootstrapCreatesANewOwner() throws Exception {
         mockMvc.perform(get("/api/v1/reservations"))
                 .andExpect(status().isUnauthorized())

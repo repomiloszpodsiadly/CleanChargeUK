@@ -14,12 +14,20 @@ export class SessionUnavailableError extends Error {
   }
 }
 
+class SessionBootstrapSupersededError extends Error {
+  constructor() {
+    super('The booking session bootstrap was superseded by a newer session lifecycle.');
+  }
+}
+
 @Injectable({ providedIn: 'root' })
 export class SessionService {
   private readonly http = inject(HttpClient);
   private readonly stateSubject = new BehaviorSubject<SessionState>('idle');
   private inFlight$: Observable<void> | null = null;
   private lastError: unknown = null;
+  private lifecycleGeneration = 0;
+  private bootstrapAttemptId = 0;
   expiresAt: string | null = null;
 
   readonly state$ = this.stateSubject.asObservable();
@@ -28,29 +36,41 @@ export class SessionService {
     return this.stateSubject.value;
   }
 
+  /** Opaque client-side lifecycle marker; it is never a server token or identity secret. */
+  get generation(): number {
+    return this.lifecycleGeneration;
+  }
+
   bootstrap(): Observable<void> {
     if (this.state === 'ready') return of(undefined);
     if (this.inFlight$ !== null) return this.inFlight$;
 
     this.lastError = null;
     this.expiresAt = null;
+    const attemptId = ++this.bootstrapAttemptId;
     this.stateSubject.next('loading');
     const request$ = this.http.get<void>('/api/v1/session/csrf').pipe(
       switchMap(() => this.http.post<SessionBootstrapResponse>('/api/v1/session', {})),
       tap((response) => {
+        if (attemptId !== this.bootstrapAttemptId) throw new SessionBootstrapSupersededError();
         if (!response || typeof response.expiresAt !== 'string' || !Number.isFinite(Date.parse(response.expiresAt))) {
           throw new Error('The booking session response is invalid.');
         }
         this.expiresAt = response.expiresAt;
+        this.lifecycleGeneration++;
         this.stateSubject.next('ready');
       }),
       map(() => undefined),
       catchError((error: unknown) => {
-        this.lastError = error;
-        this.stateSubject.next('error');
+        if (attemptId === this.bootstrapAttemptId && this.state === 'loading') {
+          this.lastError = error;
+          this.stateSubject.next('error');
+        }
         return throwError(() => error);
       }),
-      finalize(() => { this.inFlight$ = null; }),
+      finalize(() => {
+        if (attemptId === this.bootstrapAttemptId) this.inFlight$ = null;
+      }),
       shareReplay({ bufferSize: 1, refCount: false }),
     );
     this.inFlight$ = request$;
@@ -78,11 +98,13 @@ export class SessionService {
     return this.bootstrap();
   }
 
-  markExpired(): void {
-    if (this.state === 'ready') {
-      this.lastError = new SessionUnavailableError('expired');
-      this.expiresAt = null;
-      this.stateSubject.next('expired');
-    }
+  markExpired(expectedGeneration: number): void {
+    if (expectedGeneration !== this.lifecycleGeneration || this.state !== 'ready') return;
+    this.lifecycleGeneration++;
+    this.bootstrapAttemptId++;
+    this.inFlight$ = null;
+    this.lastError = new SessionUnavailableError('expired');
+    this.expiresAt = null;
+    this.stateSubject.next('expired');
   }
 }

@@ -413,8 +413,49 @@ try {
       requestBody = JSON.stringify(body);
     }
     const response = await proxy(path, { method, headers, body: requestBody, redirect: 'manual' });
+    bookingRequestMetadata.set(response, {
+      requiredCookieNamesPresent: {
+        CCUK_SESSION: jar?.has('CCUK_SESSION') ?? false,
+        'XSRF-TOKEN': jar?.has('XSRF-TOKEN') ?? false,
+      },
+      requiredHeaderNamesPresent: {
+        Origin: headers.has('origin'),
+        'X-XSRF-TOKEN': headers.has('x-xsrf-token'),
+      },
+      csrfHeaderMatchesCookie: headers.has('x-xsrf-token')
+        && headers.get('x-xsrf-token') === jar?.get('XSRF-TOKEN'),
+    });
     if (jar) saveCookies(jar, response);
     return response;
+  }
+
+  const bookingRequestMetadata = new WeakMap();
+
+  async function bookingFailureDiagnostics(response, { method, path, origin }) {
+    let problem = null;
+    try {
+      const body = await response.clone().json();
+      if (body && typeof body === 'object' && !Array.isArray(body)) problem = body;
+    } catch {
+      // The status and request metadata below remain useful for a non-JSON response.
+    }
+    const configuredOrigins = env.APP_ALLOWED_WRITE_ORIGINS
+      ?? 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:4200,http://127.0.0.1:4200';
+    const allowedOrigins = configuredOrigins.split(',').map(value => value.trim());
+    const requestMetadata = bookingRequestMetadata.get(response);
+    const boundedString = (value, maxLength) => typeof value === 'string' ? value.slice(0, maxLength) : null;
+    return JSON.stringify({
+      status: response.status,
+      problemCode: boundedString(problem?.code, 64),
+      problemTitle: boundedString(problem?.title, 100),
+      traceId: boundedString(problem?.traceId ?? response.headers.get('x-trace-id'), 64),
+      method,
+      path,
+      requiredCookieNamesPresent: requestMetadata?.requiredCookieNamesPresent ?? {},
+      requiredHeaderNamesPresent: requestMetadata?.requiredHeaderNamesPresent ?? {},
+      csrfHeaderMatchesCookie: requestMetadata?.csrfHeaderMatchesCookie ?? false,
+      originMatchesConfiguredAllowlist: Boolean(origin) && allowedOrigins.includes(origin),
+    });
   }
 
   async function bootstrapIdentity(proxy, origin, description) {
@@ -490,6 +531,8 @@ try {
   const initialB = await bookingRequest(pagesBookingProxy, '/api/v1/reservations', ownerB);
   assert.equal(initialA.status, 200, 'Nginx owner cannot list own reservations');
   assert.equal(initialB.status, 200, 'Pages owner cannot list own reservations');
+  assert.ok(ownerA.jar.has('XSRF-TOKEN'), 'Nginx private history read must retain the CSRF cookie for a later write');
+  assert.ok(ownerB.jar.has('XSRF-TOKEN'), 'Pages private history read must retain the CSRF cookie for a later write');
   privateResponse(initialA, 'Nginx owner list');
   privateResponse(initialB, 'Pages owner list');
   assert.equal((await initialA.json()).totalElements, 0, 'fresh Nginx owner should have empty history');
@@ -512,7 +555,10 @@ try {
   const createdByA = await bookingRequest(nginxBookingProxy, '/api/v1/reservations', {
     ...ownerA, method: 'POST', body: bookingRequestBody,
   });
-  assert.equal(createdByA.status, 201, 'Nginx booking should commit for owner A');
+  const createFailureDetails = createdByA.status === 201 ? '' : `; safe diagnostics=${await bookingFailureDiagnostics(
+    createdByA, { method: 'POST', path: '/api/v1/reservations', origin: ownerA.origin },
+  )}`;
+  assert.equal(createdByA.status, 201, `Nginx booking should commit for owner A${createFailureDetails}`);
   privateResponse(createdByA, 'Nginx create');
   const reservationA = await createdByA.json();
   assert.equal(reservationA.chargerId, bookingRequestBody.chargerId);

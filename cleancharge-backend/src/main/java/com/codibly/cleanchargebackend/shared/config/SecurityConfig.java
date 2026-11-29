@@ -27,6 +27,7 @@ import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
+import org.springframework.security.web.session.SessionManagementFilter;
 
 @Configuration
 public class SecurityConfig {
@@ -100,8 +101,10 @@ public class SecurityConfig {
                 .formLogin(AbstractHttpConfigurer::disable)
                 .addFilterBefore(new RequestCorrelationFilter(), SecurityContextHolderFilter.class)
                 .addFilterBefore(new OriginValidationFilter(originPolicy, problemFactory, objectMapper), CsrfFilter.class)
+                // This is cookie-backed API auth, not a servlet login; run after session strategy handling
+                // so private reads do not trigger Spring's authentication CSRF-token rotation.
                 .addFilterAfter(new IdentityAuthenticationFilter(sessionService, cookieReader,
-                        problemFactory, objectMapper), CsrfFilter.class);
+                        problemFactory, objectMapper), SessionManagementFilter.class);
         return http.build();
     }
 

@@ -50,24 +50,23 @@ export class ReservationApiService {
 
   private privateRequest<T>(request: () => Observable<T>): Observable<T> {
     return this.session.ensureSession().pipe(
-      switchMap(request),
-      catchError((error: unknown) => {
-        if (isHttpStatus(error, 401)) this.session.markExpired();
-        return throwError(() => error);
-      }),
+      switchMap(() => this.authenticatedRequest(request)),
     );
   }
 
   private privateMutation<T>(request: () => Observable<T>): Observable<T> {
     return this.session.ensureSession().pipe(
       catchError((error: unknown) => throwError(() => new MutationNotSentError(error))),
-      switchMap(request),
-      catchError((error: unknown) => {
-        const original = error instanceof MutationNotSentError ? error.originalError : error;
-        if (isHttpStatus(original, 401)) this.session.markExpired();
-        return throwError(() => error);
-      }),
+      switchMap(() => this.authenticatedRequest(request)),
     );
+  }
+
+  private authenticatedRequest<T>(request: () => Observable<T>): Observable<T> {
+    const expectedGeneration = this.session.generation;
+    return request().pipe(catchError((error: unknown) => {
+      if (isHttpStatus(error, 401)) this.session.markExpired(expectedGeneration);
+      return throwError(() => error);
+    }));
   }
 }
 
