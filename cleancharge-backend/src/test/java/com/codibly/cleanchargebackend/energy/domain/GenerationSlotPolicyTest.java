@@ -55,15 +55,18 @@ class GenerationSlotPolicyTest {
     }
 
     @Test
-    void excludesMixesWithCleanShareAboveOneHundredAndSubsecondBoundaries() {
-        GenerationSlot excessiveClean = slotWithShares("2025-01-01T10:00:00Z", 100.5, 0.0);
+    void acceptsSmallCleanShareRoundingButRejectsLargerOvershootAndSubsecondBoundaries() {
+        GenerationSlot roundedClean = roundedCleanSlot("2025-01-01T10:00:00Z", 0.1);
+        GenerationSlot excessiveClean = roundedCleanSlot("2025-01-01T10:30:00Z", 0.6);
         GenerationSlot subsecond = new GenerationSlot(
-                OffsetDateTime.parse("2025-01-01T10:30:00.000000001Z"),
-                OffsetDateTime.parse("2025-01-01T11:00:00.000000001Z"), fullMix(40.0, 60.0));
+                OffsetDateTime.parse("2025-01-01T11:00:00.000000001Z"),
+                OffsetDateTime.parse("2025-01-01T11:30:00.000000001Z"), fullMix(40.0, 60.0));
 
-        var result = GenerationSlotPolicy.normalize(List.of(excessiveClean, subsecond));
+        var result = GenerationSlotPolicy.normalize(List.of(roundedClean, excessiveClean, subsecond));
 
-        assertThat(result.slots()).isEmpty();
+        assertThat(roundedClean.cleanEnergyShare()).isEqualByComparingTo("100");
+        assertThat(roundedClean.cleanEnergyPercentage()).isEqualTo(100.0);
+        assertThat(result.slots()).containsExactly(roundedClean);
         assertThat(result.rejectedIntervalCount()).isEqualTo(2);
     }
 
@@ -76,11 +79,11 @@ class GenerationSlotPolicyTest {
     }
 
     @Test
-    void rejectsCleanShareOverOneHundredWhenEachFuelShareIsIndividuallyValid() {
+    void rejectsCleanShareAboveTheRoundingToleranceWhenEachFuelShareIsIndividuallyValid() {
         Map<FuelType, Double> shares = new EnumMap<>(FuelType.class);
         for (FuelType fuel : FuelType.values()) shares.put(fuel, 0.0);
         shares.put(FuelType.WIND, 60.0);
-        shares.put(FuelType.SOLAR, 41.0);
+        shares.put(FuelType.SOLAR, 40.6);
         GenerationSlot excessiveClean = new GenerationSlot(
                 OffsetDateTime.parse("2025-01-01T10:00:00Z"),
                 OffsetDateTime.parse("2025-01-01T10:30:00Z"), shares);
@@ -96,6 +99,13 @@ class GenerationSlotPolicyTest {
     private static GenerationSlot slotWithShares(String from, double clean, double gas) {
         OffsetDateTime start = OffsetDateTime.parse(from);
         return new GenerationSlot(start, start.plusMinutes(30), fullMix(clean, gas));
+    }
+
+    private static GenerationSlot roundedCleanSlot(String from, double solar) {
+        OffsetDateTime start = OffsetDateTime.parse(from);
+        Map<FuelType, Double> shares = fullMix(100.0, 0.0);
+        shares.put(FuelType.SOLAR, solar);
+        return new GenerationSlot(start, start.plusMinutes(30), shares);
     }
 
     private static Map<FuelType, Double> fullMix(double clean, double gas) {

@@ -306,6 +306,82 @@ class CarbonIntensityEnergyDataAdapterTest {
     }
 
     @Test
+    void regionalBatchAcceptsRoundedCleanShareSlightlyAboveOneHundredPercent() {
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode response = mapper.createObjectNode();
+        ArrayNode intervals = mapper.createArrayNode();
+        ObjectNode interval = mapper.createObjectNode();
+        interval.put("from", "2025-01-01T10:00Z");
+        interval.put("to", "2025-01-01T10:30Z");
+        ArrayNode regions = mapper.createArrayNode();
+        for (int id = 1; id <= 14; id++) {
+            ObjectNode region = mapper.createObjectNode();
+            region.put("regionid", id);
+            region.set("generationmix", mixNode(mapper,
+                    id == 1 ? roundedAllCleanMix() : fullMix()));
+            ObjectNode intensity = mapper.createObjectNode();
+            intensity.put("forecast", 50);
+            region.set("intensity", intensity);
+            regions.add(region);
+        }
+        interval.set("regions", regions);
+        intervals.add(interval);
+        response.set("data", intervals);
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(json(response));
+
+        List<RegionalEnergySlot> result = adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30)));
+
+        RegionalEnergySlot northScotland = result.stream().filter(slot -> slot.regionId() == 1).findFirst().orElseThrow();
+        assertThat(northScotland.generation()).isNotNull();
+        assertThat(northScotland.generation().fuelShare())
+                .containsEntry(FuelType.WIND, 100.0)
+                .containsEntry(FuelType.SOLAR, 0.1);
+        assertThat(northScotland.generation().cleanEnergyPercentage()).isEqualTo(100.0);
+    }
+
+    @Test
+    void recoversMissingBatchGenerationFromTheSingleRegionEndpoint() {
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode response = mapper.createObjectNode();
+        ArrayNode intervals = mapper.createArrayNode();
+        ObjectNode interval = mapper.createObjectNode();
+        interval.put("from", "2025-01-01T10:00Z");
+        interval.put("to", "2025-01-01T10:30Z");
+        ArrayNode regions = mapper.createArrayNode();
+        for (int id = 1; id <= 14; id++) {
+            ObjectNode region = mapper.createObjectNode();
+            region.put("regionid", id);
+            if (id == 1) region.putNull("generationmix");
+            else region.set("generationmix", mixNode(mapper));
+            ObjectNode intensity = mapper.createObjectNode();
+            intensity.put("forecast", 50);
+            region.set("intensity", intensity);
+            regions.add(region);
+        }
+        interval.set("regions", regions);
+        intervals.add(interval);
+        response.set("data", intervals);
+
+        when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
+                .thenReturn(json(response));
+        when(restTemplate.getForObject(eq(REGIONAL_URL), eq(String.class), anyString(), anyString(), any()))
+                .thenReturn(regionResponse(1, "North Scotland", List.of(Map.of(
+                        "from", "2025-01-01T10:00Z",
+                        "to", "2025-01-01T10:30Z",
+                        "generationmix", fullMix()))));
+
+        List<RegionalEnergySlot> result = adapter.getRegionalEnergyBatch(FROM, FROM.plus(Duration.ofMinutes(30)));
+
+        RegionalEnergySlot recovered = result.stream().filter(slot -> slot.regionId() == 1).findFirst().orElseThrow();
+        assertThat(recovered.generation()).isNotNull();
+        assertThat(recovered.generation().fuelShare()).containsKey(FuelType.WIND);
+        assertThat(recovered.carbonIntensity().forecast()).isEqualByComparingTo("50");
+        verify(restTemplate).getForObject(eq(REGIONAL_URL), eq(String.class),
+                eq("2025-01-01T10:00Z"), eq("2025-01-01T10:30Z"), eq(1));
+    }
+
+    @Test
     void emptyRegionalBatchIsAValidEmptyProviderResult() {
         when(restTemplate.getForObject(eq(REGIONAL_BATCH_URL), eq(String.class), anyString(), anyString()))
                 .thenReturn("{\"data\":[]}");
@@ -391,14 +467,32 @@ class CarbonIntensityEnergyDataAdapterTest {
     }
 
     private static ArrayNode mixNode(ObjectMapper mapper) {
+        return mixNode(mapper, fullMix());
+    }
+
+    private static ArrayNode mixNode(ObjectMapper mapper, List<GenerationMixDto> mix) {
         ArrayNode values = mapper.createArrayNode();
-        for (GenerationMixDto item : fullMix()) {
+        for (GenerationMixDto item : mix) {
             ObjectNode value = mapper.createObjectNode();
             value.put("fuel", item.fuel());
             value.put("perc", item.perc());
             values.add(value);
         }
         return values;
+    }
+
+    private static List<GenerationMixDto> roundedAllCleanMix() {
+        return List.of(
+                new GenerationMixDto("biomass", 0.0),
+                new GenerationMixDto("coal", 0.0),
+                new GenerationMixDto("imports", 0.0),
+                new GenerationMixDto("gas", 0.0),
+                new GenerationMixDto("nuclear", 0.0),
+                new GenerationMixDto("other", 0.0),
+                new GenerationMixDto("hydro", 0.0),
+                new GenerationMixDto("solar", 0.1),
+                new GenerationMixDto("wind", 100.0)
+        );
     }
 
     private static String json(Object value) {

@@ -15,6 +15,7 @@ public final class GenerationSlotPolicy {
     private static final Duration SLOT_DURATION = Duration.ofMinutes(30);
     private static final BigDecimal MIX_TOTAL = BigDecimal.valueOf(100);
     private static final BigDecimal MIX_TOTAL_TOLERANCE = new BigDecimal("1.2");
+    private static final BigDecimal CLEAN_SHARE_ROUNDING_TOLERANCE = new BigDecimal("0.5");
 
     private GenerationSlotPolicy() {}
 
@@ -39,8 +40,9 @@ public final class GenerationSlotPolicy {
         if (total.subtract(MIX_TOTAL).abs().compareTo(MIX_TOTAL_TOLERANCE) > 0) {
             throw new IllegalArgumentException("Generation mix total is outside the accepted tolerance");
         }
-        if (slot.cleanEnergyShare().compareTo(MIX_TOTAL) > 0) {
-            throw new IllegalArgumentException("Clean energy share must not exceed 100 percent");
+        if (slot.uncappedCleanEnergyShare().subtract(MIX_TOTAL)
+                .compareTo(CLEAN_SHARE_ROUNDING_TOLERANCE) > 0) {
+            throw new IllegalArgumentException("Clean energy share exceeds the accepted rounding tolerance");
         }
     }
 
