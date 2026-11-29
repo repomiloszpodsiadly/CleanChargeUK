@@ -1,6 +1,6 @@
 :host { display: block; min-width: 0; }
 
-.reservations-page { min-width: 0; max-width: 1440px; margin: 0 auto; padding: clamp(1rem, 2.8vw, 2.2rem); color: var(--cc-text, #e6f1f5); }
+.reservations-page { min-width: 0; max-width: 1440px; margin: 0 auto; padding: .1rem clamp(1rem, 2.8vw, 2.2rem) clamp(1rem, 2.8vw, 2.2rem); color: var(--cc-text, #e6f1f5); }
 .reservations-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; }
 .reservations-header h1 { margin: 0; font-size: clamp(1.65rem, 4vw, 2.7rem); letter-spacing: -.05em; }
 .reservations-header p:last-child { max-width: 680px; margin: .45rem 0 0; color: var(--cc-muted, #9bb2c1); font-size: .88rem; line-height: 1.5; }
@@ -14,7 +14,7 @@
 .form-field select, .form-field input { width: 100%; min-width: 0; min-height: 46px; padding: .55rem .65rem; border: 1px solid #344d65; border-radius: 9px; color: #e6f1f5; background: #091423; font: inherit; font-size: .76rem; }
 .form-field input[type="date"], .form-field input[type="time"] { color-scheme: dark; }
 .form-field select:focus-visible, .form-field input:focus-visible, .secondary-button:focus-visible, .primary-button:focus-visible,
-.day-step:focus-visible, .calendar-slot:focus-visible, .today-button:focus-visible, .cancel-link:focus-visible,
+.day-step:focus-visible, .calendar-slot:focus-visible, .delete-link:focus-visible,
 .danger-button:focus-visible, .text-button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 .selected-charger { display: grid; gap: .28rem; padding: .7rem .75rem; border: 1px solid rgba(45, 212, 191, .24); border-radius: 10px; background: rgba(45, 212, 191, .045); }
 .selected-charger__title { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
@@ -33,11 +33,10 @@
 .calendar-section { display: grid; gap: .65rem; min-width: 0; padding-top: .1rem; }
 .calendar-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
 .calendar-heading h3, .booking-form h3 { margin: 0; font-size: .9rem; }
-.today-button, .day-step, .secondary-button, .text-button, .cancel-link, .danger-button, .primary-button { min-height: 42px; border-radius: 8px; cursor: pointer; font: inherit; }
-.today-button, .day-step, .secondary-button { padding: .4rem .65rem; border: 1px solid #2b4259; color: #d7e5eb; background: #142338; font-size: .72rem; font-weight: 700; }
-.today-button { min-height: 38px; }
+.day-step, .secondary-button, .text-button, .delete-link, .danger-button, .primary-button { min-height: 42px; border-radius: 8px; cursor: pointer; font: inherit; }
+.day-step, .secondary-button { padding: .4rem .65rem; border: 1px solid #2b4259; color: #d7e5eb; background: #142338; font-size: .72rem; font-weight: 700; }
 .date-navigation { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: end; gap: .5rem; }
-.day-step { min-height: 46px; padding: 0; color: #2dd4bf; font-size: 1.25rem; }
+.day-step { display: grid; place-items: center; min-height: 46px; padding: 0; color: #2dd4bf; font-size: 1.25rem; line-height: 1; }
 .form-field--date input { color-scheme: dark; }
 .availability-summary { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .6rem; min-height: 40px; padding: .45rem .6rem; border: 1px solid #203a50; border-radius: 8px; color: #a9c1cd; background: rgba(56, 189, 248, .045); font-size: .7rem; line-height: 1.4; }
 .availability-pulse { width: 7px; height: 7px; border-radius: 50%; background: #38bdf8; box-shadow: 0 0 11px rgba(56, 189, 248, .55); }
@@ -91,11 +90,10 @@
 .reservation-status--cancelled { color: #b9c6d1; background: rgba(100, 116, 139, .18); }
 .reservation-card p { margin: 0; color: #d7e5eb; font-size: .7rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .reservation-card__end { color: #9bb2c1 !important; }
-.cancel-link { justify-self: start; min-height: 40px; padding: .25rem .4rem; border: 0; color: #89ddd0; background: transparent; font-size: .72rem; font-weight: 750; text-decoration: underline; text-underline-offset: .15em; }
-.cancel-link:disabled { opacity: .5; cursor: not-allowed; }
-.cancel-confirm { display: grid; gap: .45rem; margin-top: .25rem; padding: .6rem; border: 1px solid rgba(251, 113, 133, .27); border-radius: 8px; background: rgba(251, 113, 133, .045); }
-.cancel-confirm p { color: #f2c7cd; }
-.cancel-confirm > div { display: flex; flex-wrap: wrap; gap: .35rem; }
+.delete-link { justify-self: start; min-height: 40px; padding: .25rem .4rem; border: 0; color: #89ddd0; background: transparent; font-size: .72rem; font-weight: 750; text-decoration: underline; text-underline-offset: .15em; }
+.delete-link:disabled { opacity: .5; cursor: not-allowed; }
+.delete-confirm { display: grid; gap: .45rem; margin-top: .25rem; padding: .6rem; border: 1px solid rgba(251, 113, 133, .27); border-radius: 8px; background: rgba(251, 113, 133, .045); }
+.delete-confirm > div { display: flex; flex-wrap: wrap; gap: .35rem; }
 .danger-button { min-height: 42px; padding: .35rem .55rem; border: 1px solid rgba(251, 113, 133, .48); color: #ffe4e6; background: #462936; font-size: .68rem; font-weight: 750; }
 .empty-history { display: grid; justify-items: center; gap: .3rem; padding: 2rem 1rem; border: 1px dashed #2b4259; border-radius: 10px; color: #9bb2c1; text-align: center; }
 .empty-history > span { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: #2dd4bf; background: rgba(45, 212, 191, .09); font-size: 1.1rem; }
@@ -110,7 +108,7 @@
 }
 
 @media (max-width: 560px) {
-  .reservations-page { padding: .8rem; }
+  .reservations-page { padding: .1rem .8rem .8rem; }
   .reservations-header { align-items: flex-start; flex-direction: column; }
   .reservations-header p:last-child { font-size: .75rem; }
   .booking-panel, .history-panel { padding: .75rem; border-radius: 12px; }

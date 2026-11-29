@@ -11,6 +11,7 @@ import {
   OptimalWindowResponse,
 } from '../../core/models/energy.model';
 import { EnergyApiService } from '../../core/services/energy-api.service';
+import { formatLondonInstant } from '../../shared/london-time';
 import { RegionalEnergyExperienceComponent } from '../explore/regional-energy-experience.component';
 import { DashboardComponent } from './dashboard.component';
 
@@ -291,15 +292,12 @@ describe('DashboardComponent', () => {
     expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
   });
 
-  it('offers manual refresh for successful daily data and calls only the daily endpoint', () => {
+  it('keeps the daily section free of a manual refresh action', () => {
     component.selectRegion(13);
     const dailyCalls = apiMock.getDaily.mock.calls.length;
     const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
-    const refreshButton = fixture.nativeElement.querySelector('.section-heading__actions button') as HTMLButtonElement;
-    refreshButton.click();
-
-    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls + 1);
-    expect(apiMock.getDaily).toHaveBeenLastCalledWith(13);
+    expect(fixture.nativeElement.querySelector('.section-heading__actions button')).toBeNull();
+    expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
     expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
   });
 
@@ -365,7 +363,7 @@ describe('DashboardComponent', () => {
     component.retryDaily();
 
     expect(component.displayDates).toEqual(['2025-07-02', '2025-07-03', '2025-07-04']);
-    expect(component.formatLondonInstant('2025-01-01T13:00:00Z')).toContain('13:00');
+    expect(formatLondonInstant('2025-01-01T13:00:00Z')).toContain('13:00');
   });
 
   it('relabels daily snapshot dates at London midnight', () => {
@@ -385,7 +383,7 @@ describe('DashboardComponent', () => {
     expect(component.now).toBe(Date.parse('2030-01-02T00:00:00Z'));
     expect(component.dailySnapshotIsStale).toBe(true);
     expect(fixture.nativeElement.textContent).toContain('Snapshot dates from 2030-01-01');
-    expect(fixture.nativeElement.textContent).toContain("do not represent today's forecast");
+    expect(fixture.nativeElement.textContent).not.toContain("do not represent today's forecast");
   });
 
   it('marks an AVAILABLE response stale immediately when it arrives after its start', () => {
@@ -450,7 +448,7 @@ describe('DashboardComponent', () => {
     expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
   });
 
-  it('lets a successful planner result refresh only its endpoint with the selected inputs', () => {
+  it('keeps a successful planner result free of a refresh action', () => {
     component.selectRegion(13);
     component.onHoursChange(5);
     vi.advanceTimersByTime(200);
@@ -458,13 +456,8 @@ describe('DashboardComponent', () => {
     const plannerCalls = apiMock.getOptimalWindow.mock.calls.length;
     fixture.detectChanges();
 
-    const refreshButton = Array.from(
-      fixture.nativeElement.querySelectorAll('.planner-result__actions button') as NodeListOf<HTMLButtonElement>,
-    ).find((button) => button.textContent?.trim() === 'Refresh planner') as HTMLButtonElement;
-    refreshButton.click();
-
-    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls + 1);
-    expect(apiMock.getOptimalWindow).toHaveBeenLastCalledWith(5, 13);
+    expect(fixture.nativeElement.querySelector('.planner-result__actions button')).toBeNull();
+    expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
     expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
   });
 
@@ -585,9 +578,9 @@ describe('DashboardComponent', () => {
 
     vi.advanceTimersByTime(3 * 60 * 1000);
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('A refresh is recommended');
-    expect(fixture.nativeElement.textContent).toContain('Fetched 5 minutes ago');
-    expect(fixture.nativeElement.textContent).toContain('Fresh at fetch');
+    expect(fixture.nativeElement.textContent).not.toContain('A refresh is recommended');
+    expect(fixture.nativeElement.textContent).not.toContain('Fetched 5 minutes ago');
+    expect(fixture.nativeElement.textContent).not.toContain('Fresh at fetch');
     expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
     expect(apiMock.getForecast).toHaveBeenCalledTimes(forecastCalls);
     expect(apiMock.getOptimalWindow).toHaveBeenCalledTimes(plannerCalls);
@@ -595,7 +588,7 @@ describe('DashboardComponent', () => {
     vi.advanceTimersByTime(57 * 60 * 1000);
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Historical forecast snapshot');
-    expect(fixture.nativeElement.textContent).toContain('not the current grid');
+    expect(fixture.nativeElement.textContent).not.toContain('not the current grid');
     expect(fixture.nativeElement.textContent).toContain('This recommendation has expired');
     expect(apiMock.getDaily).toHaveBeenCalledTimes(dailyCalls);
     expect(apiMock.getForecast).toHaveBeenCalledTimes(forecastCalls);

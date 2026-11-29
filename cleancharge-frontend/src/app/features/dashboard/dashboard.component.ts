@@ -17,7 +17,6 @@ import {
 import { EnergyApiService } from '../../core/services/energy-api.service';
 import {
   addCalendarDays,
-  formatLondonInstant as formatLondonTimestamp,
   halfHourSnapshotEnd,
   londonDateKey,
   nextLondonMidnight,
@@ -188,10 +187,6 @@ export class DashboardComponent implements OnInit {
     if (!DNO_REGION_BY_ID.has(regionId)) return;
     this.selectRegion(regionId);
     this.focusPlannerAfterRender();
-  }
-
-  formatLondonInstant(value: string): string {
-    return formatLondonTimestamp(value);
   }
 
   private fetchRegions(): void {

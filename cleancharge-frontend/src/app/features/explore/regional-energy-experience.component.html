@@ -12,9 +12,6 @@
         <button type="button" [attr.aria-pressed]="metric === 'clean'" (click)="selectMetric('clean')">Clean energy</button>
         <button type="button" [attr.aria-pressed]="metric === 'intensity'" (click)="selectMetric('intensity')">Carbon intensity</button>
       </div>
-      <button type="button" class="refresh-button" (click)="refreshForecast()" [disabled]="state.kind === 'loading'" aria-label="Refresh regional forecast">
-        <span aria-hidden="true">↻</span> Refresh forecast
-      </button>
     </div>
   </div>
 
@@ -49,12 +46,6 @@
     }
   </div>
 
-  @if (state.kind === 'loading' && !data) {
-    <p class="data-notice" role="status"><span class="loading-dot" aria-hidden="true"></span> Loading one regional forecast snapshot…</p>
-  }
-  @if (state.kind === 'loading' && data) {
-    <p class="data-notice" role="status"><span class="loading-dot" aria-hidden="true"></span> Refreshing the regional forecast snapshot…</p>
-  }
   @if (state.kind === 'partial') {
     <p class="data-notice data-notice--partial" role="status">Some regions or intervals are incomplete. Missing values are left uncoloured and are not estimated.</p>
   }
@@ -89,12 +80,10 @@
             <span>{{ mapError ?? geometryError }}</span>
             <button type="button" class="inline-action" (click)="retryMap()">Retry map</button>
           </div>
-        } @else if (geometryLoading) {
-          <div class="map-loading" role="status"><span class="loading-dot" aria-hidden="true"></span> Loading region boundaries…</div>
         }
         <div class="map-attribution">
           <span>Basemap: <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · OpenMapTiles · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></span>
-          <span>Boundaries: <a href="https://www.neso.energy/data-portal/gis-boundaries-gb-dno-license-areas/" target="_blank" rel="noopener noreferrer">NESO Open Data</a> · approximate, 2024</span>
+          <span>Boundaries: <a href="https://www.neso.energy/data-portal/gis-boundaries-gb-dno-license-areas/" target="_blank" rel="noopener noreferrer">NESO Open Data</a></span>
         </div>
       </div>
 
