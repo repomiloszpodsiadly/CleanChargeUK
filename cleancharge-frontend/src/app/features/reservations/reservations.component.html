@@ -193,13 +193,13 @@
               <p>{{ formatInstant(reservation.startAt) }}</p>
               <p class="reservation-card__end">Ends {{ formatInstant(reservation.endAt) }} · {{ reservation.durationHours }} elapsed {{ reservation.durationHours === 1 ? 'hour' : 'hours' }}</p>
               @if (reservation.status === 'CONFIRMED' && isUpcoming(reservation)) {
-                <button type="button" class="cancel-link" (click)="askToCancel(reservation)" [disabled]="cancelPendingId !== null || uncertainCancelId === reservation.id">Cancel reservation</button>
+                <button type="button" class="cancel-link" (click)="askToCancel(reservation)" [disabled]="cancelPendingId !== null || uncertainCancelId !== null">Cancel reservation</button>
               }
               @if (cancelTarget?.id === reservation.id) {
                 <div class="cancel-confirm" role="group" aria-label="Confirm reservation cancellation">
                   <p>Cancel {{ reservation.chargerName }} from {{ formatInstant(reservation.startAt) }} to {{ formatInstant(reservation.endAt) }}?</p>
-                  <div><button type="button" class="danger-button" (click)="cancelReservation()" [disabled]="cancelPendingId === reservation.id">{{ cancelPendingId === reservation.id ? 'Cancelling...' : 'Confirm cancellation' }}</button>
-                    <button type="button" class="secondary-button" (click)="clearCancelConfirmation()" [disabled]="cancelPendingId !== null">Keep reservation</button></div>
+                  <div><button type="button" class="danger-button" (click)="cancelReservation()" [disabled]="cancelPendingId === reservation.id || uncertainCancelId !== null">{{ cancelPendingId === reservation.id ? 'Cancelling...' : 'Confirm cancellation' }}</button>
+                    <button type="button" class="secondary-button" (click)="clearCancelConfirmation()" [disabled]="cancelPendingId !== null || uncertainCancelId !== null">Keep reservation</button></div>
                 </div>
               }
             </li>
