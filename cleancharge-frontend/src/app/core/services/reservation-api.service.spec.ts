@@ -1,7 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { firstValueFrom, of } from 'rxjs';
+import { firstValueFrom, of, throwError } from 'rxjs';
 
 import { Reservation } from '../models/charging.model';
 import { ReservationApiService, isHttpStatus, isUncertainMutationOutcome } from './reservation-api.service';
@@ -76,8 +76,27 @@ describe('ReservationApiService', () => {
 
     expect(isHttpStatus({ status: 409 }, 409)).toBe(true);
     expect(isUncertainMutationOutcome({ status: 0 })).toBe(true);
+    for (const status of [502, 503, 504]) expect(isUncertainMutationOutcome({ status })).toBe(true);
+    expect(isUncertainMutationOutcome({ status: 409 })).toBe(false);
     const timeoutError = new Error('Timed out');
     timeoutError.name = 'TimeoutError';
     expect(isUncertainMutationOutcome(timeoutError)).toBe(true);
+  });
+
+  it('treats malformed successes as uncertain but a failed session bootstrap as not sent', async () => {
+    const malformed = firstValueFrom(service.createReservation({
+      chargerId: reservation.chargerId, startAt: reservation.startAt, durationHours: reservation.durationHours,
+    })).catch((error: unknown) => error);
+    http.expectOne('/api/v1/reservations').flush({}, { status: 201, statusText: 'Created' });
+    expect(isUncertainMutationOutcome(await malformed)).toBe(true);
+
+    session.ensureSession.mockReturnValueOnce(throwError(() => ({ status: 503 })));
+    const notSent = firstValueFrom(service.createReservation({
+      chargerId: reservation.chargerId, startAt: reservation.startAt, durationHours: reservation.durationHours,
+    })).catch((error: unknown) => error);
+    const error = await notSent;
+    expect(isUncertainMutationOutcome(error)).toBe(false);
+    expect(isHttpStatus(error, 503)).toBe(true);
+    http.expectNone('/api/v1/reservations');
   });
 });

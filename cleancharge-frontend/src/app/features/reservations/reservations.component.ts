@@ -12,7 +12,7 @@ import {
   Reservation,
 } from '../../core/models/charging.model';
 import { ChargingApiService } from '../../core/services/charging-api.service';
-import { ReservationApiService, isHttpStatus, isUncertainMutationOutcome } from '../../core/services/reservation-api.service';
+import { MutationNotSentError, ReservationApiService, isHttpStatus, isUncertainMutationOutcome } from '../../core/services/reservation-api.service';
 import { SessionService, SessionState } from '../../core/services/session.service';
 import {
   LondonWallTimeCandidate,
@@ -65,7 +65,13 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   private historyPage = 0;
   private historyTotalPages = 0;
   private historyLoadedOnce = false;
-  private readonly confirmedMutationRecords = new Map<string, Reservation>();
+  private historyRequestId = 0;
+  private mutationGeneration = 0;
+  private ownerGeneration = 0;
+  private lastSessionState: SessionState = 'idle';
+  private uncertainCreateOwnerGeneration: number | null = null;
+  private uncertainCancelOwnerGeneration: number | null = null;
+  private readonly localMutationRecords = new Map<string, Reservation>();
   private queryChargerId: string | null = null;
   private lastHandoffQuery = false;
 
@@ -99,6 +105,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   createMessage: string | null = null;
   createMessageKind: 'success' | 'error' | 'warning' | null = null;
   uncertainCreate: CreateReservationRequest | null = null;
+  uncertainCancelId: string | null = null;
   cancelTarget: Reservation | null = null;
   cancelPendingId: string | null = null;
   cancelMessage: string | null = null;
@@ -142,7 +149,27 @@ export class ReservationsComponent implements OnInit, OnDestroy {
 
   get canCreate(): boolean {
     return this.sessionState === 'ready' && this.selectedCharger !== null && !this.createPending
-      && this.selectedStartAt !== null && this.selectedEndAt !== null && this.candidateState === 'free';
+      && this.uncertainCreate === null
+      && this.selectedStartAt !== null && this.selectedEndAt !== null && this.candidateState === 'free'
+      && !this.isOwnInterval(this.selectedStartAt, this.selectedEndAt);
+  }
+
+  get uncertainCreateNeedsAcknowledgement(): boolean {
+    return this.uncertainCreate !== null && this.uncertainCreateOwnerGeneration !== this.ownerGeneration;
+  }
+
+  get uncertainCancelNeedsAcknowledgement(): boolean {
+    return this.uncertainCancelId !== null && this.uncertainCancelOwnerGeneration !== this.ownerGeneration;
+  }
+
+  get sessionExpiryAt(): string | null {
+    const value = this.session.expiresAt;
+    return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
+  }
+
+  get selectedBookingOutlivesSession(): boolean {
+    const expiry = this.sessionExpiryAt;
+    return expiry !== null && this.selectedEndAt !== null && Date.parse(this.selectedEndAt) > Date.parse(expiry);
   }
 
   get calendarSlots(): readonly CalendarSlot[] {
@@ -172,21 +199,36 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     this.now = Date.now();
     this.selectedDate = londonDateKey(new Date(this.now).toISOString()) ?? '';
     this.session.state$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((state) => {
+      if (state === 'ready' && this.lastSessionState !== 'ready') {
+        this.ownerGeneration++;
+        if (this.lastSessionState === 'expired') {
+          this.historyItems = [];
+          this.localMutationRecords.clear();
+          this.historyPage = 0;
+          this.historyTotalPages = 0;
+          this.historyTotal = 0;
+          this.historyLoadedOnce = false;
+        }
+      }
       this.sessionState = state;
       if (state === 'ready' && !this.historyLoadedOnce) this.loadHistory(true);
       if (state === 'expired') {
         this.sessionError = 'This browser booking session expired or its cookie was lost. Past reservations may no longer be accessible.';
         this.historyRequest.unsubscribe();
+        this.historyRequestId++;
+        this.mutationGeneration++;
         this.historyItems = [];
         this.historyState = 'idle';
         this.historyPage = 0;
         this.historyTotalPages = 0;
         this.historyTotal = 0;
         this.historyLoadedOnce = false;
-        this.confirmedMutationRecords.clear();
+        this.localMutationRecords.clear();
+        this.cancelTarget = null;
       } else if (state === 'ready') {
         this.sessionError = null;
       }
+      this.lastSessionState = state;
       this.changeDetector.markForCheck();
     });
     this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
@@ -356,6 +398,10 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     return formatLondonInstant(value);
   }
 
+  chargerName(chargerId: string): string {
+    return this.chargers.find((charger) => charger.id === chargerId)?.name ?? chargerId;
+  }
+
   slotLabel(state: SlotState): string {
     if (state === 'unknown') return 'Availability not checked';
     if (state === 'busy') return 'Booked';
@@ -369,7 +415,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   }
 
   createReservation(): void {
-    if (this.createPending) return;
+    if (this.createPending || this.uncertainCreate !== null || !this.canCreate) return;
     this.now = Date.now();
     const charger = this.selectedCharger;
     const startAt = this.selectedStartAt;
@@ -391,13 +437,23 @@ export class ReservationsComponent implements OnInit, OnDestroy {
       return;
     }
     const request: CreateReservationRequest = Object.freeze({ chargerId: charger.id, startAt, durationHours: this.durationHours });
+    this.invalidateHistoryReadsForMutation();
+    const ownerGeneration = this.ownerGeneration;
     this.createPending = true;
     this.createMessage = 'Submitting this exact charger, start time, and duration...';
     this.createMessageKind = 'warning';
-    this.uncertainCreate = null;
     this.api.createReservation(request).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (reservation) => {
+        this.invalidateHistoryReadsForMutation();
         this.createPending = false;
+        if (ownerGeneration !== this.ownerGeneration) {
+          this.uncertainCreate = request;
+          this.uncertainCreateOwnerGeneration = ownerGeneration;
+          this.createMessage = 'The booking was confirmed after this browser session changed. Its owner history is unavailable; acknowledge the unresolved result before another booking.';
+          this.createMessageKind = 'warning';
+          this.changeDetector.markForCheck();
+          return;
+        }
         this.rememberConfirmedReservation(reservation);
         this.createMessage = 'Reservation confirmed by the server.';
         this.createMessageKind = 'success';
@@ -405,15 +461,28 @@ export class ReservationsComponent implements OnInit, OnDestroy {
         this.loadHistory(true);
         this.retryAvailability();
       },
-      error: (error: unknown) => this.handleCreateError(error, request),
+      error: (error: unknown) => this.handleCreateError(error, request, ownerGeneration),
     });
   }
 
   reconcileUnknownCreate(): void {
     if (!this.uncertainCreate) return;
-    this.createMessage = 'Checking My Reservations. If the matching booking is not in the loaded history, the outcome remains unknown.';
+    if (this.uncertainCreateNeedsAcknowledgement || this.sessionState !== 'ready') {
+      this.createMessage = 'The original browser session is no longer available. This request cannot be checked under a different identity; acknowledge the unknown result before making another booking.';
+      this.createMessageKind = 'warning';
+      return;
+    }
+    this.createMessage = 'Checking your reservation history for the exact charger and interval. A missing first page is not treated as failure.';
     this.createMessageKind = 'warning';
     this.loadHistory(true);
+  }
+
+  acknowledgeUnknownCreate(): void {
+    if (!this.uncertainCreate) return;
+    this.uncertainCreate = null;
+    this.uncertainCreateOwnerGeneration = null;
+    this.createMessage = 'The previous booking may still exist. You acknowledged that risk; any new booking requires a separate confirmation.';
+    this.createMessageKind = 'warning';
   }
 
   retryHistory(): void {
@@ -427,7 +496,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   }
 
   askToCancel(reservation: Reservation): void {
-    if (reservation.status !== 'CONFIRMED' || this.cancelPendingId !== null) return;
+    if (reservation.status !== 'CONFIRMED' || this.cancelPendingId !== null || this.uncertainCancelId === reservation.id) return;
     this.cancelTarget = reservation;
     this.cancelMessage = null;
     this.cancelUncertain = false;
@@ -435,30 +504,49 @@ export class ReservationsComponent implements OnInit, OnDestroy {
 
   cancelReservation(): void {
     const target = this.cancelTarget;
-    if (!target || target.status !== 'CONFIRMED' || this.cancelPendingId !== null) return;
+    if (!target || target.status !== 'CONFIRMED' || this.cancelPendingId !== null || this.uncertainCancelId === target.id) return;
     this.cancelPendingId = target.id;
+    this.invalidateHistoryReadsForMutation();
+    const ownerGeneration = this.ownerGeneration;
     this.cancelMessage = 'Cancelling this reservation...';
     this.api.cancelReservation(target.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (reservation) => {
+        this.invalidateHistoryReadsForMutation();
         this.cancelPendingId = null;
         this.cancelTarget = null;
+        if (ownerGeneration !== this.ownerGeneration) {
+          this.uncertainCancelId = target.id;
+          this.uncertainCancelOwnerGeneration = ownerGeneration;
+          this.cancelUncertain = true;
+          this.cancelMessage = 'Cancellation completed after this browser session changed. Its owner history is unavailable; acknowledge the unresolved result before trying again.';
+          this.changeDetector.markForCheck();
+          return;
+        }
         this.cancelMessage = 'Cancellation confirmed by the server.';
         this.cancelUncertain = false;
+        this.uncertainCancelId = null;
+        this.uncertainCancelOwnerGeneration = null;
         this.rememberConfirmedReservation(reservation);
         this.loadHistory(true);
         if (reservation.chargerId === this.selectedChargerId) this.retryAvailability();
       },
       error: (error: unknown) => {
+        this.invalidateHistoryReadsForMutation();
         this.cancelPendingId = null;
         if (isUncertainMutationOutcome(error)) {
+          this.uncertainCancelId = target.id;
+          this.uncertainCancelOwnerGeneration = ownerGeneration;
+          this.cancelTarget = null;
           this.cancelUncertain = true;
-          this.cancelMessage = 'Cancellation result unknown. Check My Reservations before trying again.';
+          this.cancelMessage = 'Cancellation result unknown. Check this reservation in your history; a new cancellation requires acknowledgement if it still appears confirmed.';
           this.loadHistory(true);
         } else if (isHttpStatus(error, 404)) {
           this.cancelMessage = 'This reservation could not be found in this session. Refreshing your history.';
           this.loadHistory(true);
         } else if (isHttpStatus(error, 401)) {
           this.cancelMessage = 'The booking session expired. The reservation was not reported as cancelled.';
+        } else if (error instanceof MutationNotSentError) {
+          this.cancelMessage = 'The booking session could not be established, so this cancellation request was not sent.';
         } else {
           this.cancelMessage = this.problemMessage(error, 'Cancellation could not be confirmed. Your reservation remains in history.');
         }
@@ -470,6 +558,16 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     if (this.cancelPendingId !== null) return;
     this.cancelTarget = null;
     this.cancelUncertain = false;
+  }
+
+  acknowledgeUnknownCancel(): void {
+    if (!this.uncertainCancelId) return;
+    const id = this.uncertainCancelId;
+    this.uncertainCancelId = null;
+    this.uncertainCancelOwnerGeneration = null;
+    this.cancelUncertain = false;
+    this.cancelMessage = 'The cancellation result remains unknown. You acknowledged that risk; review the reservation and confirm a new cancellation manually if needed.';
+    this.cancelTarget = this.historyItems.find((item) => item.id === id && item.status === 'CONFIRMED') ?? null;
   }
 
   isUpcoming(reservation: Reservation): boolean {
@@ -707,23 +805,52 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     this.historyState = 'loading';
     this.historyError = null;
     this.historyRequest.unsubscribe();
+    const requestId = ++this.historyRequestId;
+    const mutationGeneration = this.mutationGeneration;
+    const ownerGeneration = this.ownerGeneration;
     this.historyRequest = this.api.getMyReservations(page, 50).subscribe({
       next: (response) => {
+        if (requestId !== this.historyRequestId || mutationGeneration !== this.mutationGeneration
+            || ownerGeneration !== this.ownerGeneration) return;
         this.historyPage = response.page;
         this.historyTotalPages = response.totalPages;
         this.historyTotal = response.totalElements;
-        this.historyItems = this.mergeReservations(reset ? [] : this.historyItems, response.items);
-        this.historyItems = this.mergeReservations(this.historyItems, [...this.confirmedMutationRecords.values()]);
+        for (const reservation of response.items) this.localMutationRecords.delete(reservation.id);
+        this.historyItems = this.mergeReservations(this.historyItems, response.items);
+        this.historyItems = this.mergeReservations(this.historyItems, [...this.localMutationRecords.values()]);
         this.historyState = 'ready';
         this.historyLoadedOnce = true;
         this.savedButHistoryStale = false;
-        this.reconcileUncertainCreateFromLoadedPage();
+        this.reconcileUncertainMutationsFromLoadedPage();
+        const sameOwnerUncertainty = (this.uncertainCreate !== null
+          && this.uncertainCreateOwnerGeneration === this.ownerGeneration)
+          || (this.uncertainCancelId !== null && this.uncertainCancelOwnerGeneration === this.ownerGeneration);
+        if (sameOwnerUncertainty && (this.uncertainCreate !== null || this.uncertainCancelId !== null)) {
+          if (response.page + 1 < response.totalPages && response.page < 9) {
+            this.loadHistory(false);
+            return;
+          }
+          if (this.uncertainCreate && !this.findMatchingCreate(this.uncertainCreate)) {
+            this.createMessage = response.page + 1 < response.totalPages
+              ? `No match was found in the first ${response.page + 1} history pages. More history remains; the booking result is still unknown.`
+              : `No matching booking was found in ${response.page + 1} history page(s). Absence does not prove the write failed; the result remains unknown.`;
+            this.createMessageKind = 'warning';
+          }
+          if (this.uncertainCancelId && !this.historyItems.some((item) => item.id === this.uncertainCancelId)) {
+            this.cancelMessage = response.page + 1 < response.totalPages
+              ? `The reservation was not found in the first ${response.page + 1} history pages. More history remains; the cancellation result is still unknown.`
+              : `The reservation was not found in ${response.page + 1} history page(s). Absence does not prove cancellation; the result remains unknown.`;
+            this.cancelUncertain = true;
+          }
+        }
         this.changeDetector.markForCheck();
       },
       error: (error: unknown) => {
+        if (requestId !== this.historyRequestId || mutationGeneration !== this.mutationGeneration
+            || ownerGeneration !== this.ownerGeneration) return;
         this.historyState = 'error';
         this.historyError = this.problemMessage(error, 'My Reservations could not be loaded. Retry the read when ready.');
-        if ([...this.confirmedMutationRecords.values()].some((reservation) => reservation.status === 'CONFIRMED')) {
+        if ([...this.localMutationRecords.values()].some((reservation) => reservation.status === 'CONFIRMED')) {
           this.savedButHistoryStale = true;
           this.createMessage = 'The reservation was saved, but My Reservations did not refresh. Retry the history read.';
           this.createMessageKind = 'warning';
@@ -734,24 +861,41 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     });
   }
 
-  private reconcileUncertainCreateFromLoadedPage(): void {
+  private reconcileUncertainMutationsFromLoadedPage(): void {
     const request = this.uncertainCreate;
-    if (!request) return;
-    const match = this.historyItems.find((item) => item.chargerId === request.chargerId
-      && Date.parse(item.startAt) === Date.parse(request.startAt)
-      && Date.parse(item.endAt) === Date.parse(request.startAt) + request.durationHours * 60 * 60 * 1000);
-    if (match?.status === 'CONFIRMED') {
-      this.rememberConfirmedReservation(match);
-      this.uncertainCreate = null;
-      this.createMessage = 'The reservation was found in My Reservations and is confirmed.';
-      this.createMessageKind = 'success';
+    if (request && this.uncertainCreateOwnerGeneration === this.ownerGeneration) {
+      const match = this.findMatchingCreate(request);
+      if (match?.status === 'CONFIRMED') {
+        this.uncertainCreate = null;
+        this.uncertainCreateOwnerGeneration = null;
+        this.createMessage = 'A matching reservation is confirmed in your history. It may have existed before this attempt.';
+        this.createMessageKind = 'success';
+        if (request.chargerId === this.selectedChargerId) this.retryAvailability();
+      } else if (match?.status === 'CANCELLED') {
+        this.createMessage = 'A matching reservation is cancelled, so there is no active booking to confirm. The original request outcome remains unknown.';
+        this.createMessageKind = 'warning';
+      }
+    }
+    if (this.uncertainCancelId && this.uncertainCancelOwnerGeneration === this.ownerGeneration) {
+      const reservation = this.historyItems.find((item) => item.id === this.uncertainCancelId);
+      if (reservation?.status === 'CANCELLED') {
+        this.uncertainCancelId = null;
+        this.uncertainCancelOwnerGeneration = null;
+        this.cancelUncertain = false;
+        this.cancelMessage = 'Cancellation is confirmed by your reservation history.';
+      } else if (reservation?.status === 'CONFIRMED') {
+        this.cancelUncertain = true;
+        this.cancelMessage = 'History still shows this reservation as confirmed. The cancellation result remains unknown; acknowledge before trying to cancel again.';
+      }
     }
   }
 
-  private handleCreateError(error: unknown, request: CreateReservationRequest): void {
+  private handleCreateError(error: unknown, request: CreateReservationRequest, ownerGeneration: number): void {
+    this.invalidateHistoryReadsForMutation();
     this.createPending = false;
     if (isUncertainMutationOutcome(error)) {
       this.uncertainCreate = request;
+      this.uncertainCreateOwnerGeneration = ownerGeneration;
       this.createMessage = 'Booking result unknown — check My Reservations before retrying. The request was not sent again.';
       this.createMessageKind = 'warning';
       this.loadHistory(true);
@@ -766,6 +910,11 @@ export class ReservationsComponent implements OnInit, OnDestroy {
     }
     if (isHttpStatus(error, 401)) {
       this.createMessage = 'The booking session expired or was lost. This booking was not confirmed.';
+      this.createMessageKind = 'error';
+      return;
+    }
+    if (error instanceof MutationNotSentError) {
+      this.createMessage = 'The booking session could not be established, so this reservation request was not sent.';
       this.createMessageKind = 'error';
       return;
     }
@@ -785,8 +934,20 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   }
 
   private rememberConfirmedReservation(reservation: Reservation): void {
-    this.confirmedMutationRecords.set(reservation.id, reservation);
+    this.localMutationRecords.set(reservation.id, reservation);
     this.historyItems = this.mergeReservations(this.historyItems, [reservation]);
+  }
+
+  private findMatchingCreate(request: CreateReservationRequest): Reservation | undefined {
+    return this.historyItems.find((item) => item.chargerId === request.chargerId
+      && Date.parse(item.startAt) === Date.parse(request.startAt)
+      && Date.parse(item.endAt) === Date.parse(request.startAt) + request.durationHours * 60 * 60 * 1000);
+  }
+
+  private invalidateHistoryReadsForMutation(): void {
+    this.mutationGeneration++;
+    this.historyRequestId++;
+    this.historyRequest.unsubscribe();
   }
 
   private mergeReservations(existing: readonly Reservation[], incoming: readonly Reservation[]): Reservation[] {

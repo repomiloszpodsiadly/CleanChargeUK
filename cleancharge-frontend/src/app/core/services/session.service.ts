@@ -20,6 +20,7 @@ export class SessionService {
   private readonly stateSubject = new BehaviorSubject<SessionState>('idle');
   private inFlight$: Observable<void> | null = null;
   private lastError: unknown = null;
+  expiresAt: string | null = null;
 
   readonly state$ = this.stateSubject.asObservable();
 
@@ -32,11 +33,15 @@ export class SessionService {
     if (this.inFlight$ !== null) return this.inFlight$;
 
     this.lastError = null;
+    this.expiresAt = null;
     this.stateSubject.next('loading');
     const request$ = this.http.get<void>('/api/v1/session/csrf').pipe(
       switchMap(() => this.http.post<SessionBootstrapResponse>('/api/v1/session', {})),
       tap((response) => {
-        if (!response || typeof response.expiresAt !== 'string') throw new Error('The booking session response is invalid.');
+        if (!response || typeof response.expiresAt !== 'string' || !Number.isFinite(Date.parse(response.expiresAt))) {
+          throw new Error('The booking session response is invalid.');
+        }
+        this.expiresAt = response.expiresAt;
         this.stateSubject.next('ready');
       }),
       map(() => undefined),
@@ -69,12 +74,14 @@ export class SessionService {
     if (this.state !== 'expired') return this.ensureSession();
     this.stateSubject.next('idle');
     this.lastError = null;
+    this.expiresAt = null;
     return this.bootstrap();
   }
 
   markExpired(): void {
     if (this.state === 'ready') {
       this.lastError = new SessionUnavailableError('expired');
+      this.expiresAt = null;
       this.stateSubject.next('expired');
     }
   }

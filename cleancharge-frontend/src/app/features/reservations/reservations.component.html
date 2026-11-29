@@ -21,6 +21,9 @@
       <button type="button" class="secondary-button" (click)="retrySession()">Start a new anonymous session</button>
     </div>
   }
+  @if (sessionState === 'ready' && sessionExpiryAt) {
+    <p class="reservation-notice reservation-notice--warning" role="note">This private browser identity expires {{ formatInstant(sessionExpiryAt) }}. Deleting its cookies or letting it expire removes access to its reservation history; there is no account recovery.</p>
+  }
 
   @if (invalidChargerId) {
     <p class="reservation-notice reservation-notice--warning" role="alert">The linked charger ID is not present in the active catalogue. Choose a charger below to continue.</p>
@@ -149,11 +152,20 @@
             @if (createPending) { Submitting reservation... } @else { Confirm demo reservation }
           </button>
           <p class="booking-disclaimer">No physical charging or payment takes place. Duration is elapsed time; London clock changes do not shorten or extend it.</p>
+          @if (selectedBookingOutlivesSession && sessionExpiryAt && selectedEndAt) {
+            <p class="reservation-notice reservation-notice--warning" role="note">This booking ends after the browser identity expires at {{ formatInstant(sessionExpiryAt) }}. It may remain booked, but this browser may no longer be able to view or cancel it.</p>
+          }
           @if (createMessage) {
             <div class="action-message" [class.action-message--success]="createMessageKind === 'success'" [class.action-message--warning]="createMessageKind === 'warning'"
               [class.action-message--error]="createMessageKind === 'error'" [attr.role]="createMessageKind === 'error' ? 'alert' : 'status'">
               <span>{{ createMessage }}</span>
-              @if (uncertainCreate) { <button type="button" class="secondary-button" (click)="reconcileUnknownCreate()">Check My Reservations</button> }
+              @if (uncertainCreate) {
+                <p>Pending request: {{ chargerName(uncertainCreate.chargerId) }} · {{ formatInstant(uncertainCreate.startAt) }} · {{ uncertainCreate.durationHours }} elapsed {{ uncertainCreate.durationHours === 1 ? 'hour' : 'hours' }}.</p>
+                @if (!uncertainCreateNeedsAcknowledgement && sessionState === 'ready') {
+                  <button type="button" class="secondary-button" (click)="reconcileUnknownCreate()">Check booking status</button>
+                }
+                <button type="button" class="secondary-button" (click)="acknowledgeUnknownCreate()">Acknowledge unknown result and allow another attempt</button>
+              }
             </div>
           }
         </section>
@@ -181,7 +193,7 @@
               <p>{{ formatInstant(reservation.startAt) }}</p>
               <p class="reservation-card__end">Ends {{ formatInstant(reservation.endAt) }} · {{ reservation.durationHours }} elapsed {{ reservation.durationHours === 1 ? 'hour' : 'hours' }}</p>
               @if (reservation.status === 'CONFIRMED' && isUpcoming(reservation)) {
-                <button type="button" class="cancel-link" (click)="askToCancel(reservation)" [disabled]="cancelPendingId !== null">Cancel reservation</button>
+                <button type="button" class="cancel-link" (click)="askToCancel(reservation)" [disabled]="cancelPendingId !== null || uncertainCancelId === reservation.id">Cancel reservation</button>
               }
               @if (cancelTarget?.id === reservation.id) {
                 <div class="cancel-confirm" role="group" aria-label="Confirm reservation cancellation">
@@ -199,7 +211,12 @@
       @if (cancelMessage) {
         <div class="action-message" [class.action-message--warning]="cancelUncertain" [attr.role]="cancelUncertain ? 'alert' : 'status'">
           <span>{{ cancelMessage }}</span>
-          @if (cancelUncertain) { <button type="button" class="secondary-button" (click)="retryHistory()">Check My Reservations</button> }
+          @if (cancelUncertain) {
+            @if (!uncertainCancelNeedsAcknowledgement && sessionState === 'ready') {
+              <button type="button" class="secondary-button" (click)="retryHistory()">Check booking status</button>
+            }
+            <button type="button" class="secondary-button" (click)="acknowledgeUnknownCancel()">Acknowledge unknown result</button>
+          }
         </div>
       }
       @if (savedButHistoryStale) { <p class="inline-status" role="status">The server confirmed the booking; the history list is stale until its read succeeds.</p> }

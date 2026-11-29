@@ -40,6 +40,7 @@ describe('SessionService', () => {
     bootstrap.flush({ expiresAt: '2030-01-31T12:00:00Z' });
     await Promise.all([first, second]);
     expect(service.state).toBe('ready');
+    expect(service.expiresAt).toBe('2030-01-31T12:00:00Z');
     await firstValueFrom(service.ensureSession());
     http.expectNone('/api/v1/session/csrf');
     http.expectNone('/api/v1/session');
@@ -66,6 +67,7 @@ describe('SessionService', () => {
     await ready;
     service.markExpired();
     expect(service.state).toBe('expired');
+    expect(service.expiresAt).toBeNull();
     await expect(firstValueFrom(service.ensureSession())).rejects.toThrow('expired');
     http.expectNone('/api/v1/session/csrf');
 
@@ -74,5 +76,6 @@ describe('SessionService', () => {
     http.expectOne('/api/v1/session').flush({ expiresAt: '2030-02-01T12:00:00Z' });
     await recovered;
     expect(service.state).toBe('ready');
+    expect(service.expiresAt).toBe('2030-02-01T12:00:00Z');
   });
 });

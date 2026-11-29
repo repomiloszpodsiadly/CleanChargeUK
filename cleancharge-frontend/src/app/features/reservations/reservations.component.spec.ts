@@ -198,7 +198,6 @@ describe('ReservationsComponent', () => {
       { status: 401, statusText: 'Unauthorized', expected: 'session expired' },
       { status: 403, statusText: 'Forbidden', expected: 'could not be verified' },
       { status: 429, statusText: 'Too Many Requests', expected: 'reservation limit' },
-      { status: 503, statusText: 'Unavailable', expected: 'temporarily unavailable' },
     ];
     for (const failure of failures) {
       reservationApi.createReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse(failure)));
@@ -206,7 +205,7 @@ describe('ReservationsComponent', () => {
       expect(component.createMessage?.toLowerCase()).toContain(failure.expected);
       expect(component.createPending).toBe(false);
     }
-    expect(reservationApi.createReservation).toHaveBeenCalledTimes(4);
+    expect(reservationApi.createReservation).toHaveBeenCalledTimes(3);
   });
 
   it('ignores an older availability response after charger or date selection changes', () => {
@@ -240,15 +239,134 @@ describe('ReservationsComponent', () => {
     expect(reservationApi.getAvailability).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps a timeout result explicitly unknown and never automatically resubmits a booking', () => {
+  it('keeps a timeout result unknown and blocks a new write until explicit acknowledgement', () => {
     const component = fixture.componentInstance;
     component.onStartTimeInput(eventWithValue('14:15'));
     reservationApi.createReservation.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 0, statusText: 'Network Error' })));
     component.createReservation();
     expect(reservationApi.createReservation).toHaveBeenCalledTimes(1);
     expect(component.uncertainCreate).toEqual({ chargerId: london.id, startAt: '2030-01-01T14:15:00.000Z', durationHours: 1 });
-    expect(component.createMessage).toContain('Booking result unknown');
+    expect(component.createMessage).toContain('Absence does not prove the write failed');
+    expect(component.canCreate).toBe(false);
     expect(reservationApi.getMyReservations).toHaveBeenCalledTimes(2);
+    component.acknowledgeUnknownCreate();
+    expect(component.canCreate).toBe(true);
+    component.createReservation();
+    expect(reservationApi.createReservation).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps server cancellation authoritative after a successful create mutation', () => {
+    const created = { ...confirmed, durationHours: 1, endAt: '2030-01-01T15:15:00Z' };
+    const cancelled = { ...created, status: 'CANCELLED' as const, cancelledAt: '2030-01-01T11:00:00Z' };
+    reservationApi.createReservation.mockReturnValue(of(created));
+    reservationApi.getMyReservations.mockReturnValueOnce(of(page([cancelled])));
+    const component = fixture.componentInstance;
+    component.onStartTimeInput(eventWithValue('14:15'));
+    component.createReservation();
+    expect(component.historyItems).toEqual([cancelled]);
+  });
+
+  it('ignores a history read that began before a newer cancellation mutation', () => {
+    const staleRead = new Subject<ReservationPage>();
+    const cancelled = { ...confirmed, status: 'CANCELLED' as const, cancelledAt: '2030-01-01T11:00:00Z' };
+    reservationApi.getMyReservations.mockImplementationOnce(() => staleRead.asObservable())
+      .mockReturnValueOnce(of(page([cancelled])));
+    const component = fixture.componentInstance;
+    component.historyItems = [confirmed];
+    component.retryHistory();
+    component.askToCancel(confirmed);
+    component.cancelReservation();
+    staleRead.next(page([confirmed]));
+    expect(component.historyItems).toEqual([cancelled]);
+  });
+
+  it('paginates before deciding whether an unknown create exists in owner history', () => {
+    const matching = { ...confirmed, durationHours: 1, endAt: '2030-01-01T15:15:00Z' };
+    reservationApi.createReservation.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 502, statusText: 'Bad Gateway' })));
+    reservationApi.getMyReservations.mockReturnValueOnce(of({ ...page(), totalElements: 1, totalPages: 2 }))
+      .mockReturnValueOnce(of({ items: [matching], page: 1, size: 50, totalElements: 1, totalPages: 2 }));
+    const component = fixture.componentInstance;
+    component.onStartTimeInput(eventWithValue('14:15'));
+    component.createReservation();
+    expect(reservationApi.getMyReservations).toHaveBeenLastCalledWith(1, 50);
+    expect(component.uncertainCreate).toBeNull();
+    expect(component.createMessage).toContain('matching reservation is confirmed');
+    expect(reservationApi.createReservation).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves an uncertain request across session loss without checking it under the new owner', () => {
+    reservationApi.createReservation.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 503, statusText: 'Unavailable' })));
+    const component = fixture.componentInstance;
+    component.onStartTimeInput(eventWithValue('14:15'));
+    component.createReservation();
+    expect(component.uncertainCreate).not.toBeNull();
+    const readsBeforeSessionReplacement = reservationApi.getMyReservations.mock.calls.length;
+
+    sessionState.next('expired');
+    sessionState.next('loading');
+    sessionState.next('ready');
+    expect(component.uncertainCreateNeedsAcknowledgement).toBe(true);
+    component.reconcileUnknownCreate();
+    expect(reservationApi.getMyReservations).toHaveBeenCalledTimes(readsBeforeSessionReplacement + 1);
+    expect(component.canCreate).toBe(false);
+
+    component.acknowledgeUnknownCreate();
+    expect(component.uncertainCreate).toBeNull();
+    expect(component.canCreate).toBe(true);
+  });
+
+  it('keeps a confirmed mutation visible when the follow-up history read fails', () => {
+    reservationApi.getMyReservations.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 503 })));
+    const component = fixture.componentInstance;
+    component.onStartTimeInput(eventWithValue('14:15'));
+    component.createReservation();
+    expect(component.historyState).toBe('error');
+    expect(component.historyItems).toContainEqual(confirmed);
+    expect(component.savedButHistoryStale).toBe(true);
+  });
+
+  it('resolves an unknown cancellation from authoritative owner history', () => {
+    const cancelled = { ...confirmed, status: 'CANCELLED' as const, cancelledAt: '2030-01-01T11:00:00Z' };
+    reservationApi.getMyReservations.mockReturnValueOnce(of(page([cancelled])));
+    reservationApi.cancelReservation.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 504, statusText: 'Gateway Timeout' })));
+    const component = fixture.componentInstance;
+    component.historyItems = [confirmed];
+    component.askToCancel(confirmed);
+    component.cancelReservation();
+    expect(component.uncertainCancelId).toBeNull();
+    expect(component.cancelMessage).toContain('confirmed by your reservation history');
+    expect(reservationApi.cancelReservation).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires acknowledgement before retrying a cancellation that still appears confirmed', () => {
+    reservationApi.getMyReservations.mockReturnValueOnce(of(page([confirmed])));
+    reservationApi.cancelReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 504 })));
+    const component = fixture.componentInstance;
+    component.historyItems = [confirmed];
+    component.askToCancel(confirmed);
+    component.cancelReservation();
+    expect(component.uncertainCancelId).toBe(confirmed.id);
+    expect(component.cancelMessage).toContain('still shows this reservation as confirmed');
+
+    component.askToCancel(confirmed);
+    expect(component.cancelTarget).toBeNull();
+    component.acknowledgeUnknownCancel();
+    expect(component.cancelTarget?.id).toBe(confirmed.id);
+    component.cancelReservation();
+    expect(reservationApi.cancelReservation).toHaveBeenCalledTimes(2);
+    expect(component.historyItems[0].status).toBe('CANCELLED');
+  });
+
+  it('does not show a prior owner overlay after session replacement', () => {
+    const component = fixture.componentInstance;
+    component.onStartTimeInput(eventWithValue('14:15'));
+    component.createReservation();
+    expect(component.historyItems).toContainEqual(confirmed);
+    sessionState.next('expired');
+    expect(component.historyItems).toEqual([]);
+    sessionState.next('loading');
+    sessionState.next('ready');
+    expect(component.historyItems).toEqual([]);
   });
 
   it('validates deep links against the active backend catalogue and does not choose a different charger', () => {
@@ -338,7 +456,9 @@ describe('ReservationsComponent', () => {
   });
 
   it('requires explicit cancellation confirmation and applies only the server cancellation DTO', () => {
-    reservationApi.getMyReservations.mockReturnValue(of(page([confirmed])));
+    const cancelled = { ...confirmed, status: 'CANCELLED' as const, cancelledAt: '2030-01-01T11:00:00Z' };
+    reservationApi.getMyReservations.mockReturnValueOnce(of(page([confirmed])))
+      .mockReturnValueOnce(of(page([cancelled])));
     fixture.componentInstance.retryHistory();
     fixture.detectChanges();
     const cancel = [...fixture.nativeElement.querySelectorAll('.cancel-link')]
