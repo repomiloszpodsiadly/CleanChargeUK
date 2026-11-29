@@ -11,6 +11,15 @@ public class SessionCookieReader {
     public static final String COOKIE_NAME = "CCUK_SESSION";
     private static final int MAX_COOKIE_VALUE_LENGTH = 128;
     private static final Pattern VALID_TOKEN = Pattern.compile("[A-Za-z0-9_-]{43}");
+    private final String cookieName;
+
+    public SessionCookieReader() {
+        this(COOKIE_NAME);
+    }
+
+    public SessionCookieReader(String cookieName) {
+        this.cookieName = cookieName;
+    }
 
     public Optional<String> read(HttpServletRequest request) {
         Cookie[] cookies = request.getCookies();
@@ -21,7 +30,7 @@ public class SessionCookieReader {
         String value = null;
         int matches = 0;
         for (Cookie cookie : cookies) {
-            if (COOKIE_NAME.equals(cookie.getName())) {
+            if (cookieName.equals(cookie.getName())) {
                 matches++;
                 value = cookie.getValue();
             }

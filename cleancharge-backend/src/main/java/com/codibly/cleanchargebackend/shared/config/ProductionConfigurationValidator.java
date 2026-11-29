@@ -51,6 +51,7 @@ public class ProductionConfigurationValidator implements BeanFactoryPostProcesso
         requireProperty("SPRING_DATASOURCE_USERNAME", environment.getProperty("spring.datasource.username"));
         requireProperty("SPRING_DATASOURCE_PASSWORD", environment.getProperty("spring.datasource.password"));
         validateDatasourceOverrides(environment);
+        validateFlywayConnectionOverrides(environment);
         validateCarbonApiUrl(environment.getProperty("cleancharge.carbon-api.base-url"));
     }
 
@@ -138,6 +139,19 @@ public class ProductionConfigurationValidator implements BeanFactoryPostProcesso
         if (isPropertySet(environment, driverProperty)
                 && (driverClassName == null || !EXPECTED_DRIVER.equals(driverClassName.trim()))) {
             throw new IllegalArgumentException("Production datasource must use the PostgreSQL JDBC driver");
+        }
+    }
+
+    static void validateFlywayConnectionOverrides(Environment environment) {
+        for (String property : List.of(
+                "spring.flyway.url",
+                "spring.flyway.user",
+                "spring.flyway.password",
+                "spring.flyway.driver-class-name"
+        )) {
+            if (isPropertySet(environment, property)) {
+                throw new IllegalArgumentException("Production Flyway connection override is not supported: " + property);
+            }
         }
     }
 

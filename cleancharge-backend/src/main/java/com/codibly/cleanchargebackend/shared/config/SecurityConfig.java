@@ -21,6 +21,8 @@ import org.springframework.security.config.ObjectPostProcessor;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.web.context.NullSecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
@@ -81,6 +83,9 @@ public class SecurityConfig {
                         ))
                         .accessDeniedHandler(deniedHandler)
                 )
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .requestCache(cache -> cache.disable())
+                .securityContext(context -> context.securityContextRepository(new NullSecurityContextRepository()))
                 .csrf(csrf -> csrf
                         .csrfTokenRepository(csrfTokenRepository)
                         .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler())
@@ -113,17 +118,17 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SessionCookieReader sessionCookieReader() {
-        return new SessionCookieReader();
+    public SessionCookieReader sessionCookieReader(SessionCookiePolicy cookiePolicy) {
+        return new SessionCookieReader(cookiePolicy.sessionCookieName());
     }
 
     @Bean
     public SpaCookieCsrfTokenRepository csrfTokenRepository(SessionCookiePolicy cookiePolicy) {
         CookieCsrfTokenRepository repository = CookieCsrfTokenRepository.withHttpOnlyFalse();
-        repository.setCookieName(SpaCookieCsrfTokenRepository.COOKIE_NAME);
+        repository.setCookieName(cookiePolicy.csrfCookieName());
         repository.setHeaderName("X-XSRF-TOKEN");
         repository.setCookiePath("/");
-        return new SpaCookieCsrfTokenRepository(repository, cookiePolicy);
+        return new SpaCookieCsrfTokenRepository(repository, cookiePolicy, cookiePolicy.csrfCookieName());
     }
 
 }

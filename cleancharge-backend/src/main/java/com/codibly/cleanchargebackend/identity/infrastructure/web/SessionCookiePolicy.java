@@ -16,8 +16,16 @@ public class SessionCookiePolicy {
         return secure;
     }
 
+    public String sessionCookieName() {
+        return secure ? "__Host-CCUK_SESSION" : SessionCookieReader.COOKIE_NAME;
+    }
+
+    public String csrfCookieName() {
+        return secure ? "__Host-XSRF-TOKEN" : "XSRF-TOKEN";
+    }
+
     public ResponseCookie sessionCookie(String token, long maxAgeSeconds) {
-        return ResponseCookie.from(SessionCookieReader.COOKIE_NAME, token)
+        return ResponseCookie.from(sessionCookieName(), token)
                 .httpOnly(true)
                 .sameSite("Lax")
                 .path("/")

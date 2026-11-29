@@ -4,10 +4,14 @@ import { provideRouter } from '@angular/router';
 
 import { routes } from './app.routes';
 
+const xsrfCookieName = typeof window !== 'undefined' && window.location.protocol === 'https:'
+  ? '__Host-XSRF-TOKEN'
+  : 'XSRF-TOKEN';
+
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideRouter(routes),
-    provideHttpClient(withInterceptorsFromDi(), withXsrfConfiguration({ cookieName: 'XSRF-TOKEN', headerName: 'X-XSRF-TOKEN' })),
+    provideHttpClient(withInterceptorsFromDi(), withXsrfConfiguration({ cookieName: xsrfCookieName, headerName: 'X-XSRF-TOKEN' })),
   ],
 };

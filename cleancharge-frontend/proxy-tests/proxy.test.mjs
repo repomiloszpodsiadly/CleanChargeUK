@@ -65,6 +65,36 @@ test('preserves canonical API path, query, method, body and explicit headers', a
   assert.equal(response.headers.get('x-trace-id'), traceId);
 });
 
+test('forwards the secure host-only booking and CSRF cookie contract unchanged', async () => {
+  let upstreamRequest;
+  globalThis.fetch = async (url, init) => {
+    upstreamRequest = { url, init };
+    return new Response(JSON.stringify({ expiresAt: '2030-01-01T00:00:00Z' }), {
+      status: 200,
+      headers: [
+        ['content-type', 'application/json'],
+        ['set-cookie', '__Host-CCUK_SESSION=opaque; Path=/; Secure; HttpOnly; SameSite=Lax'],
+        ['set-cookie', '__Host-XSRF-TOKEN=csrf; Path=/; Secure; SameSite=Lax'],
+      ],
+    });
+  };
+  const response = await onRequest({ request: request('/api/v1/session', {
+    method: 'POST',
+    headers: {
+      cookie: '__Host-XSRF-TOKEN=csrf',
+      origin: 'https://frontend.example',
+      'content-type': 'application/json',
+      'x-xsrf-token': 'csrf',
+    },
+    body: '{}',
+  }), env });
+  assert.equal(upstreamRequest.init.headers.get('cookie'), '__Host-XSRF-TOKEN=csrf');
+  assert.deepEqual(response.headers.getSetCookie(), [
+    '__Host-CCUK_SESSION=opaque; Path=/; Secure; HttpOnly; SameSite=Lax',
+    '__Host-XSRF-TOKEN=csrf; Path=/; Secure; SameSite=Lax',
+  ]);
+});
+
 test('passes valid canonical Problem Details and preserves multiple cookies and trace ID', async () => {
   const traceId = 'upstream-trace-1234';
   globalThis.fetch = async () => new Response(JSON.stringify({

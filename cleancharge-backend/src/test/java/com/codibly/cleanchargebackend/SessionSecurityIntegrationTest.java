@@ -29,6 +29,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -130,11 +131,13 @@ class SessionSecurityIntegrationTest {
 
         SessionService freshService = new SessionService(demoUserRepository, rateLimiter, businessClock);
         assertTrue(freshService.findActive(sessionA.getValue()).isPresent());
-        mockMvc.perform(get("/api/v1/reservations").cookie(sessionA))
+        MvcResult privateHistory = mockMvc.perform(get("/api/v1/reservations").cookie(sessionA))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items").isArray())
                 .andExpect(jsonPath("$.items.length()").value(0))
-                .andExpect(header().string("Cache-Control", "no-store"));
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn();
+        assertNull(privateHistory.getRequest().getSession(false), "private authentication must not create a servlet session");
         mockMvc.perform(get("/api/v1/reservations"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("SESSION_REQUIRED"));
@@ -184,6 +187,40 @@ class SessionSecurityIntegrationTest {
                 .andExpect(jsonPath("$.code").value("CSRF_INVALID"));
 
         Cookie csrf = csrfCookie();
+        mockMvc.perform(post("/api/v1/session")
+                        .header("Origin", ALLOWED_ORIGIN)
+                        .cookie(csrf)
+                        .param("_csrf", csrf.getValue()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+
+        mockMvc.perform(post("/api/v1/session")
+                        .header("Origin", ALLOWED_ORIGIN)
+                        .cookie(csrf)
+                        .header("X-XSRF-TOKEN", csrf.getValue(), csrf.getValue()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+
+        mockMvc.perform(post("/api/v1/session")
+                        .cookie(csrf)
+                        .header("X-XSRF-TOKEN", csrf.getValue()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ORIGIN_FORBIDDEN"));
+
+        mockMvc.perform(post("/api/v1/session")
+                        .header("Origin", "https://attacker.example")
+                        .cookie(csrf)
+                        .header("X-XSRF-TOKEN", csrf.getValue()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ORIGIN_FORBIDDEN"));
+
+        mockMvc.perform(post("/api/v1/session")
+                        .header("Origin", ALLOWED_ORIGIN)
+                        .cookie(csrf, new Cookie(csrf.getName(), csrf.getValue()))
+                        .header("X-XSRF-TOKEN", csrf.getValue()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+
         mockMvc.perform(post("/api/v1/session")
                         .header("Origin", ALLOWED_ORIGIN)
                         .cookie(csrf)
