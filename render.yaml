@@ -26,7 +26,7 @@ services:
       - key: SPRING_DATASOURCE_PASSWORD
         sync: false
       - key: SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE
-        value: "5"
+        value: "10"
       - key: SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE
         value: "0"
       - key: SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT
