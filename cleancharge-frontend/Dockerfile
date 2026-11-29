@@ -1,7 +1,10 @@
-FROM node:26.13.1-alpine3.24 AS build
+FROM node:26.13.1-bookworm-slim AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm install --global npm@12.2.3 && npm ci
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 COPY . .
 RUN npm run build
 

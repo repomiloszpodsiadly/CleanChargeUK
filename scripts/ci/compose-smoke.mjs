@@ -190,9 +190,13 @@ const env = {
   FRONTEND_HOST_PORT: frontendPort,
   POSTGRES_ENV_FILE: '.env.postgres.ci.example',
   BACKEND_ENV_FILE: '.env.backend.ci.example',
+  APP_ALLOWED_WRITE_ORIGINS: `http://127.0.0.1:${frontendPort},https://pages.compose-smoke.test`,
 };
 const compose = ['compose', '--env-file', '.env.ci.example', '-f', 'docker-compose.yml', '-f', 'docker-compose.ci.yml', '-p', project];
 const frontendUrl = `http://127.0.0.1:${env.FRONTEND_HOST_PORT}`;
+const backendUrl = `http://127.0.0.1:${env.BACKEND_HOST_PORT}`;
+const nginxOrigin = frontendUrl;
+const pagesOrigin = 'https://pages.compose-smoke.test';
 let attemptedStart = false;
 
 try {
@@ -227,6 +231,10 @@ try {
   if (!deepLink.ok || !(await deepLink.text()).includes('<app-root')) throw new Error('SPA deep link did not return index.html');
   const explore = await fetch(`${frontendUrl}/explore`);
   if (!explore.ok || !(await explore.text()).includes('<app-root')) throw new Error('Explore deep link did not return index.html');
+  const reservationsRoute = await fetch(`${frontendUrl}/reservations`);
+  if (!reservationsRoute.ok || !(await reservationsRoute.text()).includes('<app-root')) {
+    throw new Error('Reservations deep link did not return index.html');
+  }
   const geometryResponse = await fetch(`${frontendUrl}/maps/dno-regions.geojson`);
   const geometryType = geometryResponse.headers.get('content-type') ?? '';
   const geometry = await geometryResponse.json();
@@ -283,10 +291,11 @@ try {
     upstream.port = env.BACKEND_HOST_PORT;
     return fetch(upstream, init);
   });
-  async function callPagesHandler(path, traceId) {
+  async function callPagesHandler(path, traceId, init = {}) {
     return pagesHandler({
       request: new Request(`https://pages.compose-smoke.test${path}`, {
-        headers: { 'x-trace-id': traceId },
+        ...init,
+        headers: new Headers({ ...Object.fromEntries(new Headers(init.headers)), 'x-trace-id': traceId }),
       }),
       env: { BACKEND_ORIGIN: testBackendOrigin },
     });
@@ -373,7 +382,272 @@ try {
   assert.ok(typeof pagesProblem.code === 'string' && !Object.hasOwn(pagesProblem, 'errorCode'),
     'Pages handler must preserve the canonical Problem Details code field');
 
-  console.log('Compose smoke passed: Nginx and Pages forecast paths, regional batch and partial coverage, actual/forecast distinction, London energy assertions, canonical errors, and Spring Boot integration.');
+  function responseCookies(response) {
+    if (typeof response.headers.getSetCookie === 'function') return response.headers.getSetCookie();
+    const combined = response.headers.get('set-cookie');
+    return combined === null ? [] : [combined];
+  }
+
+  function saveCookies(jar, response) {
+    for (const cookie of responseCookies(response)) {
+      const pair = cookie.split(';', 1)[0];
+      const separator = pair.indexOf('=');
+      if (separator < 1) continue;
+      const name = pair.slice(0, separator);
+      const value = pair.slice(separator + 1);
+      if (/;\s*max-age=0(?:;|$)/i.test(cookie)) jar.delete(name);
+      else jar.set(name, value);
+    }
+  }
+
+  async function bookingRequest(proxy, path, { jar, origin, method = 'GET', body } = {}) {
+    const headers = new Headers({ 'x-trace-id': randomUUID() });
+    if (origin) headers.set('origin', origin);
+    if (jar?.size) headers.set('cookie', [...jar].map(([name, value]) => `${name}=${value}`).join('; '));
+    if (method !== 'GET' && method !== 'HEAD' && jar?.has('XSRF-TOKEN')) {
+      headers.set('x-xsrf-token', jar.get('XSRF-TOKEN'));
+    }
+    let requestBody;
+    if (body !== undefined) {
+      headers.set('content-type', 'application/json');
+      requestBody = JSON.stringify(body);
+    }
+    const response = await proxy(path, { method, headers, body: requestBody, redirect: 'manual' });
+    bookingRequestMetadata.set(response, {
+      requiredCookieNamesPresent: {
+        CCUK_SESSION: jar?.has('CCUK_SESSION') ?? false,
+        'XSRF-TOKEN': jar?.has('XSRF-TOKEN') ?? false,
+      },
+      requiredHeaderNamesPresent: {
+        Origin: headers.has('origin'),
+        'X-XSRF-TOKEN': headers.has('x-xsrf-token'),
+      },
+      csrfHeaderMatchesCookie: headers.has('x-xsrf-token')
+        && headers.get('x-xsrf-token') === jar?.get('XSRF-TOKEN'),
+    });
+    if (jar) saveCookies(jar, response);
+    return response;
+  }
+
+  const bookingRequestMetadata = new WeakMap();
+
+  async function bookingFailureDiagnostics(response, { method, path, origin }) {
+    let problem = null;
+    try {
+      const body = await response.clone().json();
+      if (body && typeof body === 'object' && !Array.isArray(body)) problem = body;
+    } catch {
+      // The status and request metadata below remain useful for a non-JSON response.
+    }
+    const configuredOrigins = env.APP_ALLOWED_WRITE_ORIGINS
+      ?? 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:4200,http://127.0.0.1:4200';
+    const allowedOrigins = configuredOrigins.split(',').map(value => value.trim());
+    const requestMetadata = bookingRequestMetadata.get(response);
+    const boundedString = (value, maxLength) => typeof value === 'string' ? value.slice(0, maxLength) : null;
+    return JSON.stringify({
+      status: response.status,
+      problemCode: boundedString(problem?.code, 64),
+      problemTitle: boundedString(problem?.title, 100),
+      traceId: boundedString(problem?.traceId ?? response.headers.get('x-trace-id'), 64),
+      method,
+      path,
+      requiredCookieNamesPresent: requestMetadata?.requiredCookieNamesPresent ?? {},
+      requiredHeaderNamesPresent: requestMetadata?.requiredHeaderNamesPresent ?? {},
+      csrfHeaderMatchesCookie: requestMetadata?.csrfHeaderMatchesCookie ?? false,
+      originMatchesConfiguredAllowlist: Boolean(origin) && allowedOrigins.includes(origin),
+    });
+  }
+
+  async function bootstrapIdentity(proxy, origin, description) {
+    const jar = new Map();
+    const csrf = await bookingRequest(proxy, '/api/v1/session/csrf', { jar });
+    assert.equal(csrf.status, 204, `${description} CSRF bootstrap failed`);
+    assert.equal(csrf.headers.get('cache-control'), 'no-store', `${description} CSRF response must not be cached`);
+    const csrfCookies = responseCookies(csrf);
+    assert.equal(csrfCookies.filter(cookie => cookie.startsWith('XSRF-TOKEN=')).length, 1,
+      `${description} must receive one readable XSRF cookie`);
+    assert.doesNotMatch(csrfCookies.find(cookie => cookie.startsWith('XSRF-TOKEN=')) ?? '', /;\s*HttpOnly/i,
+      `${description} XSRF cookie must be readable by Angular`);
+
+    const session = await bookingRequest(proxy, '/api/v1/session', { jar, origin, method: 'POST' });
+    assert.equal(session.status, 200, `${description} session bootstrap failed`);
+    assert.equal(session.headers.get('cache-control'), 'no-store', `${description} session response must not be cached`);
+    const sessionBody = await session.json();
+    assert.deepEqual(Object.keys(sessionBody), ['expiresAt'], `${description} session body must not expose an owner or token`);
+    const sessionCookies = responseCookies(session);
+    const sessionCookie = sessionCookies.find(cookie => cookie.startsWith('CCUK_SESSION='));
+    assert.ok(sessionCookie, `${description} session cookie was not returned separately`);
+    assert.match(sessionCookie, /;\s*HttpOnly/i, `${description} session cookie must be HttpOnly`);
+    assert.match(sessionCookie, /;\s*SameSite=Lax/i, `${description} session cookie must use SameSite=Lax`);
+    assert.match(sessionCookie, /;\s*Path=\//i, `${description} session cookie must use the root path`);
+    assert.match(sessionCookie, /;\s*Max-Age=2592000/i, `${description} session cookie must last 30 days`);
+    assert.doesNotMatch(sessionCookie, /;\s*Secure/i, `${description} local HTTP session cookie must not claim Secure`);
+    assert.doesNotMatch(JSON.stringify(sessionBody), /CCUK_SESSION|token|owner/i,
+      `${description} response must not expose cookie contents or identity fields`);
+    assert.ok(jar.has('CCUK_SESSION') && jar.has('XSRF-TOKEN'), `${description} cookie jar is incomplete`);
+    return { jar, origin };
+  }
+
+  function privateResponse(response, description) {
+    assert.match(response.headers.get('cache-control') ?? '', /no-store/i,
+      `${description} private response must be no-store`);
+  }
+
+  const nginxBookingProxy = (path, init) => fetch(`${frontendUrl}${path}`, init);
+  const pagesBookingProxy = (path, init) => callPagesHandler(path, init.headers.get('x-trace-id'), init);
+  const directBackendRequest = (path, init) => fetch(`${backendUrl}${path}`, init);
+  const chargersResponse = await bookingRequest(nginxBookingProxy, '/api/v1/chargers');
+  const chargerCatalog = await chargersResponse.json();
+  const chargers = chargerCatalog.chargers;
+  assert.equal(chargersResponse.status, 200, 'Nginx did not expose the seeded charger catalogue');
+  assert.ok(Array.isArray(chargers), 'charger API response must expose a chargers array');
+  assert.equal(chargers.length, 14, 'charger catalogue must contain exactly 14 demo rows');
+  assert.ok(chargers.every(charger => charger.active && charger.source === 'DEMO'),
+    'catalogue entries must be active synthetic demo chargers');
+  assert.deepEqual(chargers.map(charger => charger.id), [...chargers.map(charger => charger.id)].sort(),
+    'charger catalog must use stable ascending ID order');
+  assert.ok(chargers.some(charger => charger.id === 'demo-london-01')
+    && chargers.some(charger => charger.id === 'demo-manchester-01'), 'smoke chargers are missing');
+
+  const ownerA = await bootstrapIdentity(nginxBookingProxy, nginxOrigin, 'Nginx owner A');
+  const ownerB = await bootstrapIdentity(pagesBookingProxy, pagesOrigin, 'Pages owner B');
+  assert.notEqual(ownerA.jar.get('CCUK_SESSION'), ownerB.jar.get('CCUK_SESSION'),
+    'independent browser contexts must receive independent anonymous sessions');
+  const noSession = await directBackendRequest('/api/v1/reservations', { headers: { origin: nginxOrigin } });
+  assert.equal(noSession.status, 401, 'direct backend private route must reject a missing session');
+  privateResponse(noSession, 'Unauthenticated direct backend response');
+  const invalidSession = await directBackendRequest('/api/v1/reservations', {
+    headers: { cookie: 'CCUK_SESSION=invalid-token', origin: nginxOrigin },
+  });
+  assert.equal(invalidSession.status, 401, 'direct backend private route must reject an invalid session');
+  privateResponse(invalidSession, 'Invalid-session direct backend response');
+  const invalidOrigin = await bookingRequest(directBackendRequest, '/api/v1/session', {
+    jar: ownerA.jar, origin: 'https://attacker.example', method: 'POST',
+  });
+  assert.equal(invalidOrigin.status, 403, 'direct backend must reject an unapproved Origin');
+  privateResponse(invalidOrigin, 'Invalid-origin direct backend response');
+
+  const initialA = await bookingRequest(nginxBookingProxy, '/api/v1/reservations', ownerA);
+  const initialB = await bookingRequest(pagesBookingProxy, '/api/v1/reservations', ownerB);
+  assert.equal(initialA.status, 200, 'Nginx owner cannot list own reservations');
+  assert.equal(initialB.status, 200, 'Pages owner cannot list own reservations');
+  assert.ok(ownerA.jar.has('XSRF-TOKEN'), 'Nginx private history read must retain the CSRF cookie for a later write');
+  assert.ok(ownerB.jar.has('XSRF-TOKEN'), 'Pages private history read must retain the CSRF cookie for a later write');
+  privateResponse(initialA, 'Nginx owner list');
+  privateResponse(initialB, 'Pages owner list');
+  assert.equal((await initialA.json()).totalElements, 0, 'fresh Nginx owner should have empty history');
+  assert.equal((await initialB.json()).totalElements, 0, 'fresh Pages owner should have empty history');
+
+  const bookingStart = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000);
+  bookingStart.setUTCHours(14, 15, 0, 0);
+  const bookingStartAt = bookingStart.toISOString();
+  const bookingEndAt = new Date(bookingStart.getTime() + 2 * 60 * 60 * 1000).toISOString();
+  const bookingRequestBody = { chargerId: 'demo-london-01', startAt: bookingStartAt, durationHours: 2 };
+  const availabilityPath = chargerId => `/api/v1/chargers/${chargerId}/availability?${new URLSearchParams({
+    from: bookingStartAt, to: bookingEndAt,
+  })}`;
+
+  const freeBefore = await bookingRequest(nginxBookingProxy, availabilityPath('demo-london-01'));
+  assert.equal(freeBefore.status, 200, 'public availability read failed through Nginx');
+  const freeBody = await freeBefore.json();
+  assert.equal(freeBody.busy.length, 0, 'fresh isolated database should have no booking at the chosen time');
+
+  const createdByA = await bookingRequest(nginxBookingProxy, '/api/v1/reservations', {
+    ...ownerA, method: 'POST', body: bookingRequestBody,
+  });
+  const createFailureDetails = createdByA.status === 201 ? '' : `; safe diagnostics=${await bookingFailureDiagnostics(
+    createdByA, { method: 'POST', path: '/api/v1/reservations', origin: ownerA.origin },
+  )}`;
+  assert.equal(createdByA.status, 201, `Nginx booking should commit for owner A${createFailureDetails}`);
+  privateResponse(createdByA, 'Nginx create');
+  const reservationA = await createdByA.json();
+  assert.equal(reservationA.chargerId, bookingRequestBody.chargerId);
+  assert.equal(Date.parse(reservationA.startAt), bookingStart.getTime());
+  assert.equal(Date.parse(reservationA.endAt), bookingStart.getTime() + 2 * 60 * 60 * 1000);
+  assert.equal(reservationA.durationHours, 2);
+  assert.equal(reservationA.status, 'CONFIRMED');
+
+  const busyForB = await bookingRequest(pagesBookingProxy, availabilityPath('demo-london-01'));
+  const busyBody = await busyForB.json();
+  assert.equal(busyForB.status, 200, 'Pages availability read failed');
+  assert.deepEqual(Object.keys(busyBody.busy[0]).sort(), ['endAt', 'startAt'],
+    'public availability must not expose booking IDs or owners');
+  assert.equal(Date.parse(busyBody.busy[0].startAt), bookingStart.getTime());
+
+  const conflict = await bookingRequest(pagesBookingProxy, '/api/v1/reservations', {
+    ...ownerB, method: 'POST', body: bookingRequestBody,
+  });
+  assert.equal(conflict.status, 409, 'overlap through Pages must preserve backend conflict status');
+  privateResponse(conflict, 'Pages conflict');
+  const conflictBody = await conflict.json();
+  assert.equal(conflictBody.status, 409);
+  assert.equal(conflictBody.instance, '/api/v1/reservations');
+  assert.equal(conflictBody.traceId, conflict.headers.get('x-trace-id'));
+  assert.ok(!Object.hasOwn(conflictBody, 'errorCode'));
+
+  const bCannotSeeA = await bookingRequest(pagesBookingProxy, '/api/v1/reservations', ownerB);
+  const bHistory = await bCannotSeeA.json();
+  assert.equal(bHistory.totalElements, 0, 'owner B must not see owner A history');
+  const foreignCancel = await bookingRequest(pagesBookingProxy, `/api/v1/reservations/${reservationA.id}/cancel`, {
+    ...ownerB, method: 'POST',
+  });
+  assert.equal(foreignCancel.status, 404, 'owner B must not cancel owner A booking');
+  privateResponse(foreignCancel, 'Foreign cancellation response');
+
+  const cancelA = await bookingRequest(nginxBookingProxy, `/api/v1/reservations/${reservationA.id}/cancel`, {
+    ...ownerA, method: 'POST',
+  });
+  assert.equal(cancelA.status, 200, 'Nginx owner A cancellation failed');
+  privateResponse(cancelA, 'Nginx cancel');
+  assert.equal((await cancelA.json()).status, 'CANCELLED', 'cancel response must be authoritative');
+  const freeAfterCancel = await bookingRequest(pagesBookingProxy, availabilityPath('demo-london-01'));
+  assert.equal((await freeAfterCancel.json()).busy.length, 0, 'cancellation must release public availability');
+
+  const rebookB = await bookingRequest(pagesBookingProxy, '/api/v1/reservations', {
+    ...ownerB, method: 'POST', body: bookingRequestBody,
+  });
+  assert.equal(rebookB.status, 201, 'owner B should book after owner A cancellation');
+  privateResponse(rebookB, 'Pages rebook');
+  const reservationB = await rebookB.json();
+  const sameTimeDifferentCharger = await bookingRequest(nginxBookingProxy, '/api/v1/reservations', {
+    ...ownerA, method: 'POST', body: { ...bookingRequestBody, chargerId: 'demo-manchester-01' },
+  });
+  assert.equal(sameTimeDifferentCharger.status, 201, 'the same interval on another charger should be allowed');
+  privateResponse(sameTimeDifferentCharger, 'Different-charger create');
+
+  const directMissingCsrf = await directBackendRequest('/api/v1/reservations', {
+    method: 'POST',
+    headers: { cookie: `CCUK_SESSION=${ownerA.jar.get('CCUK_SESSION')}`, origin: nginxOrigin,
+      'content-type': 'application/json' },
+    body: JSON.stringify({ ...bookingRequestBody, chargerId: 'demo-cardiff-01' }),
+  });
+  assert.equal(directMissingCsrf.status, 403, 'direct backend write must require the CSRF header');
+  privateResponse(directMissingCsrf, 'Missing-CSRF direct backend response');
+
+  await run([...compose, 'restart', 'backend'], env);
+  await waitFor(`${backendUrl}/actuator/health/readiness`, async response => {
+    if (!response.ok) return false;
+    return (await response.json()).status === 'UP';
+  }, Date.now() + 90_000);
+  await run([...compose, 'restart', 'postgres'], env);
+  await waitFor(`${backendUrl}/actuator/health/readiness`, async response => {
+    if (!response.ok) return false;
+    return (await response.json()).status === 'UP';
+  }, Date.now() + 90_000);
+  const persistedA = await bookingRequest(nginxBookingProxy, '/api/v1/reservations', ownerA);
+  const persistedAHistory = await persistedA.json();
+  assert.equal(persistedA.status, 200, 'owner A session did not persist across backend/database restart');
+  privateResponse(persistedA, 'Persisted Nginx history');
+  assert.deepEqual(persistedAHistory.items.map(item => item.status).sort(), ['CANCELLED', 'CONFIRMED'],
+    'owner A booking history did not persist across backend/database restart');
+  const persistedB = await bookingRequest(pagesBookingProxy, '/api/v1/reservations', ownerB);
+  const persistedBHistory = await persistedB.json();
+  assert.equal(persistedB.status, 200, 'owner B session did not persist through the Pages handler');
+  privateResponse(persistedB, 'Persisted Pages history');
+  assert.equal(persistedBHistory.totalElements, 1);
+  assert.equal(persistedBHistory.items[0].id, reservationB.id, 'owner B reservation did not persist across restart');
+
+  console.log('Compose smoke passed: Nginx/Pages booking APIs, separate CSRF/session cookies, origin and ownership checks, 14 demo chargers, conflict/cancel/rebook, different-charger concurrency, restart persistence, plus the existing forecast and proxy assertions.');
 } catch (error) {
   await run([...compose, 'logs', '--no-color', '--tail', '120', 'backend', 'postgres', 'carbon-stub'], env).catch(() => {});
   throw error;

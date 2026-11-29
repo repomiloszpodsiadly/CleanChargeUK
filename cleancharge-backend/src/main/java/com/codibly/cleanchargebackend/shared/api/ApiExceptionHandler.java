@@ -2,6 +2,18 @@ package com.codibly.cleanchargebackend.shared.api;
 
 import com.codibly.cleanchargebackend.shared.exception.DependencyUnavailableException;
 import com.codibly.cleanchargebackend.shared.exception.InvalidRequestException;
+import com.codibly.cleanchargebackend.identity.application.IdentityUnavailableException;
+import com.codibly.cleanchargebackend.identity.application.SessionRateLimitExceededException;
+import com.codibly.cleanchargebackend.identity.infrastructure.web.AmbiguousSessionCookieException;
+import com.codibly.cleanchargebackend.identity.application.SessionRequiredException;
+import com.codibly.cleanchargebackend.reservation.application.ReservationConflictException;
+import com.codibly.cleanchargebackend.reservation.application.ReservationLimitExceededException;
+import com.codibly.cleanchargebackend.reservation.application.ReservationNotFoundException;
+import com.codibly.cleanchargebackend.reservation.application.ReservationUnavailableException;
+import com.codibly.cleanchargebackend.reservation.domain.InvalidReservationRequestException;
+import com.codibly.cleanchargebackend.charging.application.ChargerNotFoundException;
+import com.codibly.cleanchargebackend.charging.application.ChargingUnavailableException;
+import com.codibly.cleanchargebackend.charging.application.InvalidChargerQueryException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -9,6 +21,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.CacheControl;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -22,6 +35,9 @@ import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessException;
+import org.springframework.transaction.TransactionTimedOutException;
 
 @RestControllerAdvice
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -49,6 +65,109 @@ public class ApiExceptionHandler {
     public ResponseEntity<ProblemDetail> handleInvalidDomainRequest(InvalidRequestException exception, HttpServletRequest request) {
         return response(HttpStatus.BAD_REQUEST, "Invalid request", "One or more supplied values are not supported.",
                 "INVALID_REQUEST", request);
+    }
+
+    @ExceptionHandler(InvalidReservationRequestException.class)
+    public ResponseEntity<ProblemDetail> handleInvalidReservation(
+            InvalidReservationRequestException exception,
+            HttpServletRequest request
+    ) {
+        return response(HttpStatus.BAD_REQUEST, "Invalid request", "One or more supplied values are not supported.",
+                "INVALID_REQUEST", request);
+    }
+
+    @ExceptionHandler(InvalidChargerQueryException.class)
+    public ResponseEntity<ProblemDetail> handleInvalidChargerQuery(
+            InvalidChargerQueryException exception,
+            HttpServletRequest request
+    ) {
+        return response(HttpStatus.BAD_REQUEST, "Invalid request", "One or more supplied values are not supported.",
+                "INVALID_REQUEST", request);
+    }
+
+    @ExceptionHandler(ChargerNotFoundException.class)
+    public ResponseEntity<ProblemDetail> handleChargerNotFound(
+            ChargerNotFoundException exception,
+            HttpServletRequest request
+    ) {
+        return response(HttpStatus.NOT_FOUND, "Resource not found", "The requested resource does not exist.",
+                "RESOURCE_NOT_FOUND", request);
+    }
+
+    @ExceptionHandler(ChargingUnavailableException.class)
+    public ResponseEntity<ProblemDetail> handleChargingUnavailable(
+            ChargingUnavailableException exception,
+            HttpServletRequest request
+    ) {
+        String traceId = traceId(request);
+        LOGGER.warn("Charging catalogue unavailable traceId={} method={} exceptionType={}",
+                traceId, request.getMethod(), exception.getClass().getSimpleName());
+        return response(HttpStatus.SERVICE_UNAVAILABLE, "Charging catalogue temporarily unavailable",
+                "Charging information is temporarily unavailable. Please try again later.",
+                "DEPENDENCY_UNAVAILABLE", request);
+    }
+
+    @ExceptionHandler({DataAccessResourceFailureException.class, TransientDataAccessException.class,
+            TransactionTimedOutException.class})
+    public ResponseEntity<ProblemDetail> handleTransientDatabaseFailure(
+            RuntimeException exception,
+            HttpServletRequest request
+    ) {
+        String traceId = traceId(request);
+        LOGGER.warn("Booking database temporarily unavailable traceId={} method={} exceptionType={}",
+                traceId, request.getMethod(), exception.getClass().getSimpleName());
+        return response(HttpStatus.SERVICE_UNAVAILABLE, "Booking temporarily unavailable",
+                "Booking services are temporarily unavailable. Please try again later.",
+                "DEPENDENCY_UNAVAILABLE", request);
+    }
+
+    @ExceptionHandler(SessionRequiredException.class)
+    public ResponseEntity<ProblemDetail> handleSessionRequired(
+            SessionRequiredException exception,
+            HttpServletRequest request
+    ) {
+        return response(HttpStatus.UNAUTHORIZED, "Booking session required",
+                "A valid booking session is required.", "SESSION_REQUIRED", request);
+    }
+
+    @ExceptionHandler(ReservationNotFoundException.class)
+    public ResponseEntity<ProblemDetail> handleReservationNotFound(
+            ReservationNotFoundException exception,
+            HttpServletRequest request
+    ) {
+        return response(HttpStatus.NOT_FOUND, "Resource not found", "The requested resource does not exist.",
+                "RESOURCE_NOT_FOUND", request);
+    }
+
+    @ExceptionHandler(ReservationConflictException.class)
+    public ResponseEntity<ProblemDetail> handleReservationConflict(
+            ReservationConflictException exception,
+            HttpServletRequest request
+    ) {
+        return response(HttpStatus.CONFLICT, "Reservation unavailable",
+                "The charger is not available for the requested interval.", "RESERVATION_CONFLICT", request);
+    }
+
+    @ExceptionHandler(ReservationLimitExceededException.class)
+    public ResponseEntity<ProblemDetail> handleReservationLimit(
+            ReservationLimitExceededException exception,
+            HttpServletRequest request
+    ) {
+        return response(HttpStatus.TOO_MANY_REQUESTS, "Reservation limit reached",
+                "The active reservation limit has been reached.", "BOOKING_LIMIT_REACHED", request);
+    }
+
+    @ExceptionHandler(ReservationUnavailableException.class)
+    public ResponseEntity<ProblemDetail> handleReservationUnavailable(
+            ReservationUnavailableException exception,
+            HttpServletRequest request
+    ) {
+        String traceId = traceId(request);
+        LOGGER.warn("Reservation persistence unavailable traceId={} method={} exceptionType={}",
+                traceId, request.getMethod(), exception.getClass().getSimpleName());
+        return response(HttpStatus.SERVICE_UNAVAILABLE, "Booking temporarily unavailable",
+                "Booking services are temporarily unavailable. Please try again later.",
+                "DEPENDENCY_UNAVAILABLE", request);
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
@@ -88,6 +207,38 @@ public class ApiExceptionHandler {
                 "DEPENDENCY_UNAVAILABLE", request);
     }
 
+    @ExceptionHandler(IdentityUnavailableException.class)
+    public ResponseEntity<ProblemDetail> handleBookingUnavailable(
+            IdentityUnavailableException exception,
+            HttpServletRequest request
+    ) {
+        String traceId = traceId(request);
+        LOGGER.warn("Booking persistence unavailable traceId={} method={} exceptionType={}",
+                traceId, request.getMethod(), exception.getClass().getSimpleName());
+        return response(HttpStatus.SERVICE_UNAVAILABLE, "Booking temporarily unavailable",
+                "Booking services are temporarily unavailable. Please try again later.",
+                "DEPENDENCY_UNAVAILABLE", request);
+    }
+
+    @ExceptionHandler(SessionRateLimitExceededException.class)
+    public ResponseEntity<ProblemDetail> handleRateLimitExceeded(
+            SessionRateLimitExceededException exception,
+            HttpServletRequest request
+    ) {
+        return response(HttpStatus.TOO_MANY_REQUESTS, "Too many session requests",
+                "A booking session cannot be created right now. Please try again shortly.",
+                "SESSION_RATE_LIMITED", request);
+    }
+
+    @ExceptionHandler(AmbiguousSessionCookieException.class)
+    public ResponseEntity<ProblemDetail> handleAmbiguousSessionCookie(
+            AmbiguousSessionCookieException exception,
+            HttpServletRequest request
+    ) {
+        return response(HttpStatus.BAD_REQUEST, "Invalid request", "The request contains invalid or missing values.",
+                "INVALID_REQUEST", request);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ProblemDetail> handleUnexpected(Exception exception, HttpServletRequest request) {
         String traceId = traceId(request);
@@ -106,6 +257,7 @@ public class ApiExceptionHandler {
     ) {
         return ResponseEntity.status(status)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .cacheControl(CacheControl.noStore())
                 .body(problemFactory.create(status, title, detail, code, request));
     }
 

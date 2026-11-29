@@ -46,11 +46,19 @@ public class ProductionConfigurationValidator implements BeanFactoryPostProcesso
     @Override
     public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) throws BeansException {
         validatePublicOrigin(environment.getProperty("app.public-origin"));
+        validateSessionCookieSecurity(environment.getProperty("cleancharge.identity.session.cookie-secure"));
         validateDatasourceUrl(environment.getProperty("spring.datasource.url"));
         requireProperty("SPRING_DATASOURCE_USERNAME", environment.getProperty("spring.datasource.username"));
         requireProperty("SPRING_DATASOURCE_PASSWORD", environment.getProperty("spring.datasource.password"));
         validateDatasourceOverrides(environment);
+        validateFlywayConnectionOverrides(environment);
         validateCarbonApiUrl(environment.getProperty("cleancharge.carbon-api.base-url"));
+    }
+
+    static void validateSessionCookieSecurity(String value) {
+        if (!"true".equalsIgnoreCase(value)) {
+            throw new IllegalArgumentException("Production session cookies must be Secure");
+        }
     }
 
     static void validatePublicOrigin(String value) {
@@ -131,6 +139,19 @@ public class ProductionConfigurationValidator implements BeanFactoryPostProcesso
         if (isPropertySet(environment, driverProperty)
                 && (driverClassName == null || !EXPECTED_DRIVER.equals(driverClassName.trim()))) {
             throw new IllegalArgumentException("Production datasource must use the PostgreSQL JDBC driver");
+        }
+    }
+
+    static void validateFlywayConnectionOverrides(Environment environment) {
+        for (String property : List.of(
+                "spring.flyway.url",
+                "spring.flyway.user",
+                "spring.flyway.password",
+                "spring.flyway.driver-class-name"
+        )) {
+            if (isPropertySet(environment, property)) {
+                throw new IllegalArgumentException("Production Flyway connection override is not supported: " + property);
+            }
         }
     }
 

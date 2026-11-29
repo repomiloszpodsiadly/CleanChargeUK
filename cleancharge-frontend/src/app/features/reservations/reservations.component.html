@@ -1,0 +1,225 @@
+<section class="reservations-page" aria-labelledby="reservations-title">
+  <header class="reservations-header">
+    <div>
+      <p class="reservations-eyebrow">Private to this browser</p>
+      <h1 id="reservations-title">Charging reservations</h1>
+      <p>Choose a demo charger and a London start time. The booking service confirms every reservation.</p>
+    </div>
+    <span class="demo-badge">DEMO · NO PAYMENT</span>
+  </header>
+
+  @if (sessionState === 'loading') {
+    <p class="reservation-notice" role="status"><span class="reservation-spinner" aria-hidden="true"></span>Starting a private anonymous booking session...</p>
+  } @else if (sessionState === 'error') {
+    <div class="reservation-notice reservation-notice--error" role="alert">
+      <span>{{ sessionError || 'The anonymous booking session could not be started.' }}</span>
+      <button type="button" class="secondary-button" (click)="retrySession()">Retry session setup</button>
+    </div>
+  } @else if (sessionState === 'expired') {
+    <div class="reservation-notice reservation-notice--error" role="alert">
+      <span>{{ sessionError }} Starting a new session creates a new anonymous identity; reservations tied to a lost cookie cannot be recovered.</span>
+      <button type="button" class="secondary-button" (click)="retrySession()">Start a new anonymous session</button>
+    </div>
+  }
+  @if (sessionState === 'ready' && sessionExpiryAt) {
+    <p class="reservation-notice reservation-notice--warning" role="note">This private browser identity expires {{ formatInstant(sessionExpiryAt) }}. Deleting its cookies or letting it expire removes access to its reservation history; there is no account recovery.</p>
+  }
+
+  @if (invalidChargerId) {
+    <p class="reservation-notice reservation-notice--warning" role="alert">The linked charger ID is not present in the active catalogue. Choose a charger below to continue.</p>
+  }
+  @if (chargersState === 'error') {
+    <div class="reservation-notice reservation-notice--error" role="alert">
+      <span>{{ chargerError }}</span><button type="button" class="secondary-button" (click)="retryChargers()">Retry catalogue</button>
+    </div>
+  }
+
+  <div class="reservation-layout">
+    <section class="booking-panel" aria-labelledby="booking-title">
+      <div class="panel-heading"><div><p class="reservations-eyebrow">New booking</p><h2 id="booking-title">Select a charger and time</h2></div><span class="panel-step">01</span></div>
+
+      @if (chargersState === 'loading') {
+        <p class="inline-status" role="status">Loading active demo chargers...</p>
+      } @else if (chargers.length === 0 && chargersState === 'ready') {
+        <p class="inline-status">No active demo chargers are available in the catalogue.</p>
+      } @else if (chargers.length > 0) {
+        <label class="form-field">Charger
+          <select [value]="selectedChargerId" (change)="selectCharger($event)" [disabled]="createPending" aria-label="Select a charging station">
+              <option value="" disabled>Select a demo charger...</option>
+            @for (charger of chargers; track charger.id) {
+              <option [value]="charger.id">{{ charger.name }} · {{ charger.locality }} · {{ charger.powerKw }} kW</option>
+            }
+          </select>
+        </label>
+
+        @if (selectedCharger; as charger) {
+          <article class="selected-charger" aria-label="Selected demo charger">
+            <div class="selected-charger__title"><strong>{{ charger.name }}</strong><span>DEMO</span></div>
+            <p>{{ charger.locality }} · DNO {{ charger.regionId }}</p>
+            <div class="selected-charger__specs"><span>{{ charger.powerKw }} kW</span><span>{{ charger.connector === 'TYPE_2' ? 'Type 2' : 'CCS2' }} · {{ charger.chargingType }}</span></div>
+            <small>Demo only — no physical charging or payment.</small>
+          </article>
+        }
+
+        @if (plannerHandoff; as handoff) {
+          <aside class="planner-handoff-notice" [class.planner-handoff-notice--warning]="!handoff.valid || handoff.freshness === 'STALE' || handoff.coverageStatus === 'PARTIAL'" role="note">
+            <div class="planner-handoff-notice__heading"><strong>Planner handoff · {{ handoff.scopeLabel }}</strong>
+              @if (handoff.valid) { <span>{{ handoff.coverageStatus }} coverage · {{ handoff.freshness }} fetch</span> }
+            </div>
+            <p>{{ plannerHandoffNotice }}</p>
+            @if (handoff.coverageStatus === 'PARTIAL') { <small>The recommendation was selected from incomplete forecast intervals.</small> }
+            @if (handoff.freshness === 'STALE') { <small>The forecast snapshot was stale when the recommendation was shown.</small> }
+          </aside>
+        }
+
+        <section class="calendar-section" aria-labelledby="calendar-title">
+          <div class="calendar-heading">
+            <div><p class="reservations-eyebrow">London time · Europe/London</p><h3 id="calendar-title">Choose a start time</h3></div>
+            <button type="button" class="today-button" (click)="goToToday()" [disabled]="createPending">Today</button>
+          </div>
+          <div class="date-navigation">
+            <button type="button" class="day-step" (click)="changeDay(-1)" [disabled]="createPending" aria-label="Previous London day">‹</button>
+            <label class="form-field form-field--date">Date
+              <input type="date" [value]="selectedDate" (change)="onDateInput($event)" [disabled]="createPending" />
+            </label>
+            <button type="button" class="day-step" (click)="changeDay(1)" [disabled]="createPending" aria-label="Next London day">›</button>
+          </div>
+          @if (dateError) { <p class="field-error" role="alert">{{ dateError }}</p> }
+
+          <div class="availability-summary" aria-live="polite">
+            @if (availabilityState === 'loading') { <span class="availability-pulse" aria-hidden="true"></span><span>Checking this London day with the booking service...</span> }
+            @else if (availabilityState === 'error') { <span>{{ availabilityError }}</span><button type="button" class="text-button" (click)="retryAvailability()">Retry availability</button> }
+            @else if (availabilityState === 'ready' && dateBounds) { <span>Coverage: {{ dateBounds.elapsedHours }} elapsed hours · {{ calendarSlots.length }} half-hour starts</span> }
+            @else { <span>Select a charger to load its confirmed busy intervals.</span> }
+          </div>
+
+          <div class="calendar-legend" aria-label="Calendar key">
+            <span><i class="legend-free" aria-hidden="true"></i>Free for duration</span>
+            <span><i class="legend-busy" aria-hidden="true"></i>Booked</span>
+            <span><i class="legend-selected" aria-hidden="true"></i>Selected start</span>
+            <span><i class="legend-unknown" aria-hidden="true"></i>Not checked</span>
+          </div>
+          @if (selectedCharger) {
+            <div class="calendar-grid" role="group" aria-label="Half-hour start suggestions in London time">
+              @for (slot of calendarSlots; track slot.instant) {
+                <button type="button" class="calendar-slot" [class.calendar-slot--busy]="slot.state === 'busy'"
+                  [class.calendar-slot--unknown]="slot.state === 'unknown'" [class.calendar-slot--selected]="selectedStartAt === slot.instant"
+                  [class.calendar-slot--own]="isOwnBusySlot(slot.instant)" [disabled]="slot.past || slot.state === 'busy' || createPending"
+                  [attr.aria-pressed]="selectedStartAt === slot.instant" [attr.aria-label]="slot.label + ', ' + (isOwnBusySlot(slot.instant) ? 'your booking' : slotLabel(slot.state))"
+                  (click)="setSuggestedStart(slot.instant)">
+                  <strong>{{ slot.label }}</strong><small>{{ slot.past ? 'Past' : isOwnBusySlot(slot.instant) ? 'Your booking' : slotLabel(slot.state) }}</small>
+                </button>
+              }
+            </div>
+          }
+        </section>
+
+        <section class="booking-form" aria-labelledby="booking-form-title">
+          <h3 id="booking-form-title">Booking details</h3>
+          <div class="form-row">
+            <label class="form-field">London start time
+              <input type="time" step="60" [value]="startTimeInput" (input)="onStartTimeInput($event)" [disabled]="createPending" />
+            </label>
+            <label class="form-field">Duration
+              <select [value]="durationHours" (change)="selectDuration($event)" [disabled]="createPending">
+                @for (hours of [1, 2, 3, 4, 5, 6]; track hours) { <option [value]="hours">{{ hours }} {{ hours === 1 ? 'hour' : 'hours' }}</option> }
+              </select>
+            </label>
+          </div>
+          @if (startError) { <p class="field-error" role="alert">{{ startError }}</p> }
+          @if (ambiguousCandidates.length > 1) {
+            <fieldset class="ambiguous-times"><legend>Choose which occurrence of this repeated London time</legend>
+              @for (candidate of ambiguousCandidates; track candidate.instant) {
+                <button type="button" (click)="chooseWallTimeCandidate(candidate)" [disabled]="createPending">
+                  {{ candidate.offsetLabel }} · {{ formatInstant(candidate.instant) }}
+                </button>
+              }
+            </fieldset>
+          }
+          @if (selectedStartAt && selectedEndAt) {
+            <div class="booking-preview" aria-live="polite">
+              <span>Start <strong>{{ formatInstant(selectedStartAt) }}</strong></span>
+              <span>End <strong>{{ formatInstant(selectedEndAt) }}</strong></span>
+              <span>{{ durationHours }} elapsed {{ durationHours === 1 ? 'hour' : 'hours' }} · {{ selectedOffsetLabel || 'London time' }}</span>
+            </div>
+          }
+          <div class="candidate-status" [class.candidate-status--free]="candidateState === 'free'" [class.candidate-status--busy]="candidateState === 'busy'">
+            @if (candidateState === 'free') { <span>Availability confirmed for the full interval.</span> }
+            @else if (candidateState === 'busy') { <span>This full interval overlaps a confirmed reservation.</span> }
+            @else { <span>Availability for the full interval is not known. Unknown is not free.</span> }
+          </div>
+          <button type="button" class="primary-button" (click)="createReservation()" [disabled]="!canCreate">
+            @if (createPending) { Submitting reservation... } @else { Confirm demo reservation }
+          </button>
+          <p class="booking-disclaimer">No physical charging or payment takes place. Duration is elapsed time; London clock changes do not shorten or extend it.</p>
+          @if (selectedBookingOutlivesSession && sessionExpiryAt && selectedEndAt) {
+            <p class="reservation-notice reservation-notice--warning" role="note">This booking ends after the browser identity expires at {{ formatInstant(sessionExpiryAt) }}. It may remain booked, but this browser may no longer be able to view or cancel it.</p>
+          }
+          @if (createMessage) {
+            <div class="action-message" [class.action-message--success]="createMessageKind === 'success'" [class.action-message--warning]="createMessageKind === 'warning'"
+              [class.action-message--error]="createMessageKind === 'error'" [attr.role]="createMessageKind === 'error' ? 'alert' : 'status'">
+              <span>{{ createMessage }}</span>
+              @if (uncertainCreate) {
+                <p>Pending request: {{ chargerName(uncertainCreate.chargerId) }} · {{ formatInstant(uncertainCreate.startAt) }} · {{ uncertainCreate.durationHours }} elapsed {{ uncertainCreate.durationHours === 1 ? 'hour' : 'hours' }}.</p>
+                @if (!uncertainCreateNeedsAcknowledgement && sessionState === 'ready') {
+                  <button type="button" class="secondary-button" (click)="reconcileUnknownCreate()">Check booking status</button>
+                }
+                <button type="button" class="secondary-button" (click)="acknowledgeUnknownCreate()">Acknowledge unknown result and allow another attempt</button>
+              }
+            </div>
+          }
+        </section>
+      }
+    </section>
+
+    <section class="history-panel" aria-labelledby="history-title">
+      <div class="panel-heading"><div><p class="reservations-eyebrow">Anonymous browser history</p><h2 id="history-title">My Reservations</h2></div><span class="history-count">{{ historyItems.length }} shown</span></div>
+      @if (sessionState === 'ready' && historyState === 'loading' && historyItems.length === 0) {
+        <p class="inline-status" role="status">Loading your private reservation history...</p>
+      } @else if (sessionState !== 'ready') {
+        <p class="inline-status">Your private reservation history appears after the browser session is ready.</p>
+      } @else if (historyState === 'error') {
+        <div class="reservation-notice reservation-notice--error" role="alert"><span>{{ historyError }}</span><button type="button" class="secondary-button" (click)="retryHistory()">Retry history</button></div>
+      } @else if (historyItems.length === 0 && historyState === 'ready') {
+        <div class="empty-history"><span aria-hidden="true">↗</span><strong>No reservations yet</strong><p>Your confirmed bookings will appear here. Cancelled reservations stay in this history.</p></div>
+      } @else {
+        <p class="history-summary">{{ upcomingReservationCount }} upcoming · {{ historyTotal }} total in this browser session</p>
+        <ul class="reservation-list" aria-label="Your reservations">
+          @for (reservation of historyItems; track reservation.id) {
+            <li class="reservation-card" [class.reservation-card--cancelled]="reservation.status === 'CANCELLED'">
+              <div class="reservation-card__heading"><strong>{{ reservation.chargerName }}</strong>
+                <span class="reservation-status" [class.reservation-status--cancelled]="reservation.status === 'CANCELLED'">{{ reservation.status === 'CANCELLED' ? 'Cancelled' : isUpcoming(reservation) ? 'Upcoming' : 'Completed' }}</span>
+              </div>
+              <p>{{ formatInstant(reservation.startAt) }}</p>
+              <p class="reservation-card__end">Ends {{ formatInstant(reservation.endAt) }} · {{ reservation.durationHours }} elapsed {{ reservation.durationHours === 1 ? 'hour' : 'hours' }}</p>
+              @if (reservation.status === 'CONFIRMED' && isUpcoming(reservation)) {
+                <button type="button" class="cancel-link" (click)="askToCancel(reservation)" [disabled]="cancelPendingId !== null || uncertainCancelId !== null">Cancel reservation</button>
+              }
+              @if (cancelTarget?.id === reservation.id) {
+                <div class="cancel-confirm" role="group" aria-label="Confirm reservation cancellation">
+                  <p>Cancel {{ reservation.chargerName }} from {{ formatInstant(reservation.startAt) }} to {{ formatInstant(reservation.endAt) }}?</p>
+                  <div><button type="button" class="danger-button" (click)="cancelReservation()" [disabled]="cancelPendingId === reservation.id || uncertainCancelId !== null">{{ cancelPendingId === reservation.id ? 'Cancelling...' : 'Confirm cancellation' }}</button>
+                    <button type="button" class="secondary-button" (click)="clearCancelConfirmation()" [disabled]="cancelPendingId !== null || uncertainCancelId !== null">Keep reservation</button></div>
+                </div>
+              }
+            </li>
+          }
+        </ul>
+        @if (historyError) { <p class="field-error" role="alert">{{ historyError }}</p> }
+        @if (historyPage + 1 < historyTotalPages) { <button type="button" class="secondary-button load-more" (click)="loadMoreReservations()" [disabled]="historyState === 'loading'">Load more reservations</button> }
+      }
+      @if (cancelMessage) {
+        <div class="action-message" [class.action-message--warning]="cancelUncertain" [attr.role]="cancelUncertain ? 'alert' : 'status'">
+          <span>{{ cancelMessage }}</span>
+          @if (cancelUncertain) {
+            @if (!uncertainCancelNeedsAcknowledgement && sessionState === 'ready') {
+              <button type="button" class="secondary-button" (click)="retryHistory()">Check booking status</button>
+            }
+            <button type="button" class="secondary-button" (click)="acknowledgeUnknownCancel()">Acknowledge unknown result</button>
+          }
+        </div>
+      }
+      @if (savedButHistoryStale) { <p class="inline-status" role="status">The server confirmed the booking; the history list is stale until its read succeeds.</p> }
+    </section>
+  </div>
+</section>

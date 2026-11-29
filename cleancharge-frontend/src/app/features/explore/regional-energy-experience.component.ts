@@ -17,6 +17,9 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import type { Feature, FeatureCollection, Point } from 'geojson';
 import type { Map as MapLibreMap, MapMouseEvent, Popup } from 'maplibre-gl';
 
+import { Charger } from '../../core/models/charging.model';
+import { ChargingApiService } from '../../core/services/charging-api.service';
+import { ChargerDiscoveryComponent } from './charger-discovery.component';
 import { EnergyMapMetric, MAP_PALETTES, NO_DATA_COLOR, colorForMetricValue, mapColorExpression, mapFillOpacityExpression } from './map-palette';
 import { DNO_REGIONS, displayNameForRegion } from './dno-region-catalog';
 import { DNO_CITIES, DNO_CITY_BY_KEY, DnoCity } from './dno-city-catalog';
@@ -60,11 +63,13 @@ const FILL_LAYER_ID = 'cleancharge-dno-fill';
 const OUTLINE_LAYER_ID = 'cleancharge-dno-outline';
 const LABEL_LAYER_ID = 'cleancharge-dno-labels';
 const CITY_LAYER_ID = 'cleancharge-selected-city';
+const CHARGER_SOURCE_ID = 'cleancharge-demo-chargers';
+const CHARGER_LAYER_ID = 'cleancharge-demo-chargers';
 
 @Component({
   selector: 'app-regional-energy-experience',
   standalone: true,
-  imports: [CommonModule, DecimalPipe],
+  imports: [CommonModule, DecimalPipe, ChargerDiscoveryComponent],
   encapsulation: ViewEncapsulation.None,
   templateUrl: './regional-energy-experience.component.html',
   styleUrl: './regional-energy-experience.component.css',
@@ -76,6 +81,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
 
   private readonly store = inject(RegionalForecastStore);
+  private readonly chargingApi = inject(ChargingApiService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly changeDetector = inject(ChangeDetectorRef);
   private map: MapLibreMap | null = null;
@@ -92,6 +98,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   private motionMediaQuery: MediaQueryList | null = null;
   private destroyed = false;
   private layersInstalled = false;
+  private chargerLayerInstalled = false;
   private hasInitialFit = false;
   private styleReady = false;
   private hoveredFeatureId: number | null = null;
@@ -111,11 +118,22 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   reducedMotionNotice = false;
   now = Date.now();
 
+  chargerState: 'loading' | 'ready' | 'error' = 'loading';
+  chargers: readonly Charger[] = [];
+  selectedChargerId: string | null = null;
+  chargersVisible = false;
+  chargerMapError: string | null = null;
+  chargerSearchQuery = '';
+  chargerRegionFilter = 'all';
+  chargerPowerFilter = 'all';
+  chargerConnectorFilter = 'all';
+
   readonly regions = DNO_REGIONS;
   readonly cities = DNO_CITIES;
   readonly palettes = MAP_PALETTES;
 
   ngAfterViewInit(): void {
+    this.chargersVisible = this.expanded;
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       this.motionMediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
       this.reducedMotion = this.motionMediaQuery.matches;
@@ -138,6 +156,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
         this.selectedRegionId = selection.regionId;
         this.metric = selection.metric;
         this.selectedCityKey = selection.cityKey;
+        this.clearIncompatibleChargerSelection();
         this.updateTimeIndex();
         this.refreshSnapshotAge();
         this.refreshLocalClock();
@@ -146,6 +165,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
         this.changeDetector.markForCheck();
       });
     this.store.load().pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
+    this.loadChargers();
     this.loadGeometry();
     void this.createMap();
     this.observeResize();
@@ -187,6 +207,25 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   get selectedCity(): DnoCity | null {
     return this.selectedCityKey === null ? null : DNO_CITY_BY_KEY.get(this.selectedCityKey) ?? null;
+  }
+
+  get selectedCharger(): Charger | null {
+    return this.chargers.find((charger) => charger.id === this.selectedChargerId) ?? null;
+  }
+
+  get filteredChargers(): readonly Charger[] {
+    const query = normalizeSearchText(this.chargerSearchQuery);
+    return this.chargers.filter((charger) => {
+      const matchesRegion = this.chargerRegionFilter === 'all'
+        || charger.regionId === Number(this.chargerRegionFilter);
+      const matchesPower = this.chargerPowerFilter === 'all'
+        || charger.powerKw === Number(this.chargerPowerFilter);
+      const matchesConnector = this.chargerConnectorFilter === 'all'
+        || charger.connector === this.chargerConnectorFilter;
+      const matchesSearch = query.length === 0
+        || [charger.name, charger.locality].some((value) => normalizeSearchText(value).includes(query));
+      return matchesRegion && matchesPower && matchesConnector && matchesSearch;
+    });
   }
 
   get selectedRegionCities(): readonly DnoCity[] {
@@ -357,9 +396,11 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   selectRegion(regionId: number, navigate = true): void {
     if (!this.regions.some((region) => region.id === regionId)) return;
     this.stopPlayback();
+    if (this.selectedCharger && this.selectedCharger.regionId !== regionId) this.selectedChargerId = null;
     const hadSelectedCity = this.selectedCityKey !== null;
     this.store.selectRegion(regionId);
     if (hadSelectedCity) this.updateMapValues();
+    this.updateChargerMapSource();
     this.setFeatureStates();
     if (navigate) this.fitMapToRegion(regionId, this.reducedMotion ? 0 : 550);
   }
@@ -369,8 +410,10 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     if (city === undefined) return;
     this.stopPlayback();
     this.dismissPopup();
+    this.selectedChargerId = null;
     this.store.selectCity(city.regionId, city.key);
     this.moveToCity(city);
+    this.updateChargerMapSource();
     this.changeDetector.markForCheck();
   }
 
@@ -387,6 +430,52 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   onSearchInput(event: Event): void {
     this.searchQuery = (event.target as HTMLInputElement).value;
+  }
+
+  selectCharger(chargerId: string): void {
+    const charger = this.chargers.find((candidate) => candidate.id === chargerId);
+    if (!charger) return;
+    this.dismissPopup();
+    this.selectedChargerId = charger.id;
+    this.store.selectRegion(charger.regionId);
+    this.moveToCharger(charger);
+    this.updateChargerMapSource();
+    this.changeDetector.markForCheck();
+  }
+
+  toggleChargersVisible(): void {
+    this.chargersVisible = !this.chargersVisible;
+    this.setChargerLayerVisibility();
+  }
+
+  onChargerSearchInput(value: string): void {
+    this.chargerSearchQuery = value;
+    this.applyChargerFilters();
+  }
+
+  onChargerRegionFilter(value: string): void {
+    this.chargerRegionFilter = value;
+    this.applyChargerFilters();
+  }
+
+  onChargerPowerFilter(value: string): void {
+    this.chargerPowerFilter = value;
+    this.applyChargerFilters();
+  }
+
+  onChargerConnectorFilter(value: string): void {
+    this.chargerConnectorFilter = value;
+    this.applyChargerFilters();
+  }
+
+  retryChargers(): void {
+    this.chargerState = 'loading';
+    this.chargerMapError = null;
+    this.changeDetector.markForCheck();
+    this.chargingApi.retryChargers().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (chargers) => this.acceptChargers(chargers),
+      error: () => this.rejectChargers(),
+    });
   }
 
   selectMetric(metric: EnergyMapMetric): void {
@@ -458,6 +547,151 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     return formatLondonInstant(this.selectedRegionMetadata?.fetchedAt ?? null);
   }
 
+  private loadChargers(): void {
+    this.chargerState = 'loading';
+    this.chargingApi.getChargers().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (chargers) => this.acceptChargers(chargers),
+      error: () => this.rejectChargers(),
+    });
+  }
+
+  private acceptChargers(chargers: readonly Charger[]): void {
+    this.chargers = chargers;
+    this.chargerState = 'ready';
+    this.chargerMapError = null;
+    if (!chargers.some((charger) => charger.id === this.selectedChargerId)) this.selectedChargerId = null;
+    this.installChargerLayer();
+    this.applyChargerFilters();
+    this.changeDetector.markForCheck();
+  }
+
+  private rejectChargers(): void {
+    this.chargerState = 'error';
+    this.chargerMapError = 'Demo charger markers could not be loaded. The station list can be retried.';
+    this.changeDetector.markForCheck();
+  }
+
+  private applyChargerFilters(): void {
+    if (this.selectedChargerId !== null
+        && !this.filteredChargers.some((charger) => charger.id === this.selectedChargerId)) {
+      this.selectedChargerId = null;
+    }
+    this.updateChargerMapSource();
+    this.changeDetector.markForCheck();
+  }
+
+  private clearIncompatibleChargerSelection(): void {
+    const charger = this.selectedCharger;
+    if (charger !== null && (charger.regionId !== this.selectedRegionId || this.selectedCityKey !== null)) {
+      this.selectedChargerId = null;
+      this.updateChargerMapSource();
+    }
+  }
+
+  private makeChargerCollection(): FeatureCollection<Point> {
+    const features: Feature<Point>[] = this.filteredChargers.map((charger) => ({
+      type: 'Feature',
+      id: charger.id,
+      geometry: { type: 'Point', coordinates: [charger.longitude, charger.latitude] },
+      properties: {
+        chargerId: charger.id,
+        selected: charger.id === this.selectedChargerId,
+        name: charger.name,
+      },
+    }));
+    return { type: 'FeatureCollection', features };
+  }
+
+  private installChargerLayer(): void {
+    const map = this.map;
+    if (!map || !this.styleReady || this.chargerState !== 'ready') return;
+    try {
+      if (!map.getSource(CHARGER_SOURCE_ID)) {
+        map.addSource(CHARGER_SOURCE_ID, {
+          type: 'geojson',
+          data: this.makeChargerCollection(),
+          promoteId: 'chargerId',
+        });
+      }
+      if (!map.getLayer(CHARGER_LAYER_ID)) {
+        const beforeId = map.getLayer(LABEL_LAYER_ID) ? LABEL_LAYER_ID : this.findLabelInsertionPoint();
+        map.addLayer({
+          id: CHARGER_LAYER_ID,
+          type: 'circle',
+          source: CHARGER_SOURCE_ID,
+          layout: { visibility: this.chargersVisible ? 'visible' : 'none' },
+          paint: {
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 3.5, 4.5, 7, 6.5, 12, 8],
+            'circle-color': ['case', ['get', 'selected'], '#10B981', '#2DD4BF'],
+            'circle-opacity': 0.96,
+            'circle-stroke-color': ['case', ['get', 'selected'], '#FFFFFF', '#08251F'],
+            'circle-stroke-width': ['case', ['get', 'selected'], 3, 1.5],
+            'circle-stroke-opacity': 0.98,
+          },
+        }, beforeId);
+      }
+      this.chargerLayerInstalled = map.getSource(CHARGER_SOURCE_ID) !== undefined
+        && map.getLayer(CHARGER_LAYER_ID) !== undefined;
+      if (!this.chargerLayerInstalled) throw new Error('Charger marker layer was not installed.');
+      if (map.getLayer(LABEL_LAYER_ID)) map.moveLayer(CHARGER_LAYER_ID, LABEL_LAYER_ID);
+      this.chargerMapError = null;
+      this.updateChargerMapSource();
+    } catch {
+      this.chargerLayerInstalled = false;
+      this.removeChargerArtifacts();
+      this.chargerMapError = 'The map could not display charger markers. Use the station list below.';
+      this.changeDetector.markForCheck();
+    }
+  }
+
+  private updateChargerMapSource(): void {
+    if (!this.map || !this.styleReady) return;
+    if (!this.chargerLayerInstalled) {
+      this.installChargerLayer();
+      return;
+    }
+    const source = this.map.getSource(CHARGER_SOURCE_ID) as import('maplibre-gl').GeoJSONSource | undefined;
+    source?.setData(this.makeChargerCollection());
+    this.setChargerLayerVisibility();
+  }
+
+  private setChargerLayerVisibility(): void {
+    if (!this.map?.getLayer(CHARGER_LAYER_ID)) return;
+    this.map.setLayoutProperty(CHARGER_LAYER_ID, 'visibility', this.chargersVisible ? 'visible' : 'none');
+  }
+
+  private removeChargerArtifacts(): void {
+    if (!this.map) return;
+    try {
+      if (this.map.getLayer(CHARGER_LAYER_ID)) this.map.removeLayer(CHARGER_LAYER_ID);
+    } catch {
+      // Keep cleanup best-effort so a partial style install can be retried.
+    }
+    try {
+      if (this.map.getSource(CHARGER_SOURCE_ID)) this.map.removeSource(CHARGER_SOURCE_ID);
+    } catch {
+      // Remove the source after attempting to remove the owned layer.
+    }
+    this.chargerLayerInstalled = false;
+  }
+
+  private moveToCharger(charger: Charger): void {
+    if (!this.map || !this.styleReady) return;
+    this.resizeMapIfReady(this.map);
+    this.map.flyTo({
+      center: [charger.longitude, charger.latitude],
+      zoom: 11.5,
+      duration: this.reducedMotion ? 0 : 900,
+    });
+  }
+
+  private eventChargerId(event: MapMouseEvent): string | null {
+    if (!this.map || !this.chargersVisible || !this.chargerLayerInstalled) return null;
+    const feature = this.map.queryRenderedFeatures(event.point, { layers: [CHARGER_LAYER_ID] })[0];
+    const id = feature?.properties?.['chargerId'] ?? feature?.id;
+    return typeof id === 'string' && this.chargers.some((charger) => charger.id === id) ? id : null;
+  }
+
   private readonly handleVisibilityChange = (): void => {
     if (document.visibilityState !== 'visible') {
       this.stopPlayback();
@@ -523,11 +757,18 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
         this.mapError = null;
         if (this.styleTimeout !== null) clearTimeout(this.styleTimeout);
         this.installGeometryLayers();
+        this.installChargerLayer();
         this.changeDetector.markForCheck();
       });
       map.on('error', (event) => {
         if (this.map !== map || generation !== this.mapGeneration) return;
         const message = event.error instanceof Error ? event.error.message : String(event.error ?? '');
+        if (message.includes(CHARGER_LAYER_ID) || message.includes(CHARGER_SOURCE_ID)) {
+          this.removeChargerArtifacts();
+          this.chargerMapError = 'The map could not display charger markers. Use the station list below.';
+          this.changeDetector.markForCheck();
+          return;
+        }
         if (message.includes(FILL_LAYER_ID) || message.includes(OUTLINE_LAYER_ID)
             || message.includes(LABEL_LAYER_ID) || message.includes(CITY_LAYER_ID)) {
           this.layersInstalled = false;
@@ -579,6 +820,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       this.geometry = geometry;
       this.geometryLoading = false;
       this.installGeometryLayers();
+      this.installChargerLayer();
       this.changeDetector.markForCheck();
     } catch {
       if (!this.destroyed) {
@@ -666,6 +908,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       this.layersInstalled = true;
       this.updateMapValues();
       this.setFeatureStates();
+      this.installChargerLayer();
       if (this.selectedCity) this.moveToCity(this.selectedCity);
       else if (!this.hasInitialFit) {
         this.fitMapToRegions(0);
@@ -784,6 +1027,11 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   private handleMapClick(event: MapMouseEvent): void {
+    const chargerId = this.eventChargerId(event);
+    if (chargerId !== null) {
+      this.selectCharger(chargerId);
+      return;
+    }
     const regionId = this.eventRegionId(event);
     if (regionId === null) return;
     this.selectRegion(regionId, false);
@@ -791,6 +1039,14 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   private handleMapHover(event: MapMouseEvent): void {
+    if (this.eventChargerId(event) !== null) {
+      const changed = this.hoveredFeatureId !== null;
+      this.hoveredFeatureId = null;
+      if (changed) this.setFeatureStates();
+      this.dismissPopup();
+      if (this.map) this.map.getCanvas().style.cursor = 'pointer';
+      return;
+    }
     const regionId = this.eventRegionId(event);
     if (regionId === null) {
       this.clearMapHover();
@@ -962,6 +1218,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     this.map = null;
     this.maplibre = null;
     this.layersInstalled = false;
+    this.chargerLayerInstalled = false;
     this.hasInitialFit = false;
     this.styleReady = false;
     if (this.styleTimeout !== null) clearTimeout(this.styleTimeout);

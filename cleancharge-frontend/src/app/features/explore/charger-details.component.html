@@ -1,0 +1,16 @@
+<article class="charger-detail" aria-labelledby="selected-charger-title">
+  <div class="charger-detail__heading">
+    <span class="charger-detail__eyebrow"><span aria-hidden="true"></span> Demo charger selected</span>
+    <span class="charger-detail__source">DEMO</span>
+  </div>
+  <h3 id="selected-charger-title">{{ charger.name }}</h3>
+  <p class="charger-detail__place">{{ charger.locality }} · DNO {{ charger.regionId }} · {{ regionName(charger.regionId) }}</p>
+  <dl class="charger-detail__specs">
+    <div><dt>Power</dt><dd>{{ charger.powerKw | number: '1.0-0' }} kW</dd></div>
+    <div><dt>Connector</dt><dd>{{ connectorName(charger) }} · {{ charger.chargingType }}</dd></div>
+  </dl>
+  <p class="charger-detail__disclaimer">Demo only — no physical charging or payment.</p>
+  <a class="charger-detail__action" [routerLink]="['/reservations']" [queryParams]="{ chargerId: charger.id }">
+    Check availability &amp; book <span aria-hidden="true">→</span>
+  </a>
+</article>

@@ -80,6 +80,9 @@
       <div class="map-frame">
         <div #mapContainer class="map-canvas" role="group" aria-label="Interactive map of Great Britain’s DNO regions"></div>
         <button type="button" class="reset-map" (click)="resetMapView()" aria-label="Reset map to show all DNO regions">Reset view</button>
+        <button type="button" class="charger-map-toggle" [attr.aria-pressed]="chargersVisible" (click)="toggleChargersVisible()">
+          <span class="charger-map-toggle__dot" aria-hidden="true"></span>{{ chargersVisible ? 'Hide' : 'Show' }} demo chargers
+        </button>
         @if (mapError || geometryError) {
           <div class="map-fallback" role="status">
             <span>{{ mapError ?? geometryError }}</span>
@@ -192,4 +195,23 @@
       </section>
     </aside>
   </div>
+
+  <app-charger-discovery
+    [expanded]="expanded"
+    [chargerState]="chargerState"
+    [chargers]="chargers"
+    [filteredChargers]="filteredChargers"
+    [selectedChargerId]="selectedChargerId"
+    [chargerMapError]="chargerMapError"
+    [searchQuery]="chargerSearchQuery"
+    [regionFilter]="chargerRegionFilter"
+    [powerFilter]="chargerPowerFilter"
+    [connectorFilter]="chargerConnectorFilter"
+    (chargerSelected)="selectCharger($event)"
+    (retry)="retryChargers()"
+    (searchChange)="onChargerSearchInput($event)"
+    (regionChange)="onChargerRegionFilter($event)"
+    (powerChange)="onChargerPowerFilter($event)"
+    (connectorChange)="onChargerConnectorFilter($event)">
+  </app-charger-discovery>
 </section>

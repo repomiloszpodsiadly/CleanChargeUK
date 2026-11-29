@@ -1,0 +1,70 @@
+<section class="charger-discovery" aria-labelledby="charger-discovery-title">
+  <details [attr.open]="expanded ? '' : null">
+    <summary id="charger-discovery-title">
+      <span><strong>Demo charging stations</strong><small>Browse the charger catalogue</small></span>
+      @if (chargerState === 'ready') { <span class="charger-count">{{ filteredChargers.length }} of {{ chargers.length }}</span> }
+    </summary>
+    <div class="charger-discovery__body">
+      @if (selectedCharger; as charger) {
+        <app-charger-details [charger]="charger"></app-charger-details>
+      }
+
+      @if (chargerMapError) {
+        <p class="charger-notice" role="status">{{ chargerMapError }}</p>
+      }
+      @if (chargerState === 'loading') {
+        <p class="charger-notice" role="status"><span class="loading-dot" aria-hidden="true"></span> Loading demo charger catalogue...</p>
+      } @else if (chargerState === 'error') {
+        <div class="charger-notice charger-notice--error" role="alert">
+          <span>The charger catalogue is unavailable. Regional energy and the planner still work.</span>
+          <button type="button" class="inline-action" (click)="retry.emit()">Retry stations</button>
+        </div>
+      } @else if (chargers.length === 0) {
+        <p class="charger-notice">There are no active demo chargers in the catalogue.</p>
+      } @else {
+        <div class="charger-filters" aria-label="Filter demo charging stations">
+          <label>Search stations
+            <input type="search" autocomplete="off" placeholder="Station name or locality" [value]="searchQuery" (input)="emitValue($event, searchChange)" />
+          </label>
+          <label>DNO region
+            <select [value]="regionFilter" (change)="emitValue($event, regionChange)">
+              <option value="all">All regions</option>
+              @for (region of regions; track region.id) { <option [value]="region.id">{{ region.name }}</option> }
+            </select>
+          </label>
+          <label>Power
+            <select [value]="powerFilter" (change)="emitValue($event, powerChange)">
+              <option value="all">All power levels</option>
+              @for (power of powerOptions; track power) { <option [value]="power">{{ power }} kW</option> }
+            </select>
+          </label>
+          <label>Connector
+            <select [value]="connectorFilter" (change)="emitValue($event, connectorChange)">
+              <option value="all">All connectors</option>
+              <option value="TYPE_2">Type 2</option>
+              <option value="CCS2">CCS2</option>
+            </select>
+          </label>
+        </div>
+        @if (filteredChargers.length > 0) {
+          <ul class="charger-list" aria-label="Demo charging stations">
+            @for (charger of filteredChargers; track charger.id) {
+              <li>
+                <button type="button" class="charger-row" [class.charger-row--selected]="charger.id === selectedChargerId"
+                  [attr.aria-pressed]="charger.id === selectedChargerId" (click)="chargerSelected.emit(charger.id)">
+                  <span class="charger-row__marker" aria-hidden="true"></span>
+                  <span class="charger-row__main"><strong>{{ charger.name }}</strong><small>{{ charger.locality }} - {{ chargerRegionName(charger.regionId) }}</small><small class="charger-row__demo">DEMO</small></span>
+                  <span class="charger-row__spec">{{ charger.powerKw }} kW<small>{{ connectorDisplayName(charger) }} - {{ charger.chargingType }}</small></span>
+                  <span class="charger-row__disclaimer">Demo only — no physical charging or payment.</span>
+                </button>
+              </li>
+            }
+          </ul>
+        } @else {
+          <p class="charger-notice">No stations match these filters. Change or clear a filter to see the catalogue.</p>
+        }
+        <p class="charger-discovery__disclaimer">All listed stations are fictional catalogue entries. Demo only — no physical charging or payment. No live occupancy is shown.</p>
+      }
+    </div>
+  </details>
+</section>

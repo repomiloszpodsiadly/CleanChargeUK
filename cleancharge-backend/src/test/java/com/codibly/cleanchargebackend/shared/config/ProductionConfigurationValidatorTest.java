@@ -70,10 +70,20 @@ class ProductionConfigurationValidatorTest {
     void acceptsProductionOriginDatabaseTlsAndCanonicalProviderUrl() {
         assertThatCode(() -> {
             ProductionConfigurationValidator.validatePublicOrigin("https://cleancharge.example");
+            ProductionConfigurationValidator.validateSessionCookieSecurity("true");
             ProductionConfigurationValidator.validateDatasourceUrl(VALID_DATABASE_URL);
             ProductionConfigurationValidator.validateCarbonApiUrl("https://api.carbonintensity.org.uk");
         })
                 .doesNotThrowAnyException();
+    }
+
+    @Test
+    void requiresSecureSessionCookiesInProduction() {
+        for (String value : new String[]{null, "false", "0", " true"}) {
+            assertThatThrownBy(() -> ProductionConfigurationValidator.validateSessionCookieSecurity(value))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Production session cookies must be Secure");
+        }
     }
 
     @Test
@@ -163,6 +173,27 @@ class ProductionConfigurationValidatorTest {
     }
 
     @Test
+    void usesThePrimaryDatasourceForFlywayAndRejectsConnectionOverrides() {
+        assertThatCode(() -> ProductionConfigurationValidator.validateFlywayConnectionOverrides(new MockEnvironment()))
+                .doesNotThrowAnyException();
+
+        for (String property : new String[]{"spring.flyway.url", "spring.flyway.user", "spring.flyway.password",
+                "spring.flyway.driver-class-name"}) {
+            MockEnvironment environment = new MockEnvironment().withProperty(property, "override");
+            assertThatThrownBy(() -> ProductionConfigurationValidator.validateFlywayConnectionOverrides(environment))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Production Flyway connection override is not supported: " + property);
+        }
+
+        MockEnvironment environmentVariables = new MockEnvironment();
+        environmentVariables.getPropertySources().addFirst(new SystemEnvironmentPropertySource("test-env", Map.of(
+                "SPRING_FLYWAY_URL", "jdbc:postgresql://unverified/db?sslmode=require")));
+        assertThatThrownBy(() -> ProductionConfigurationValidator.validateFlywayConnectionOverrides(environmentVariables))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Production Flyway connection override is not supported: spring.flyway.url");
+    }
+
+    @Test
     void rejectsUnsafeConfigurationBeforeDatasourceBeansCanInitialize() {
         DATA_SOURCE_CREATED.set(false);
         productionContext.withPropertyValues(
@@ -174,6 +205,24 @@ class ProductionConfigurationValidatorTest {
                 .run(context -> org.assertj.core.api.Assertions.assertThat(context)
                         .hasFailed()
                         .getFailure().hasMessage("SPRING_DATASOURCE_URL must set sslmode=verify-full"));
+
+        org.assertj.core.api.Assertions.assertThat(DATA_SOURCE_CREATED).isFalse();
+    }
+
+    @Test
+    void rejectsSeparateFlywayConnectionBeforeDatasourceBeansCanInitialize() {
+        DATA_SOURCE_CREATED.set(false);
+        productionContext.withPropertyValues(
+                        "APP_PUBLIC_ORIGIN=https://cleancharge.example",
+                        "CLEANCHARGE_IDENTITY_SESSION_COOKIE_SECURE=true",
+                        "SPRING_DATASOURCE_URL=" + VALID_DATABASE_URL,
+                        "SPRING_DATASOURCE_USERNAME=ci-user",
+                        "SPRING_DATASOURCE_PASSWORD=ci-only-placeholder",
+                        "SPRING_FLYWAY_URL=jdbc:postgresql://unverified.example/cleancharge?sslmode=require",
+                        "CARBON_API_BASE_URL=https://api.carbonintensity.org.uk")
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context)
+                        .hasFailed()
+                        .getFailure().hasMessage("Production Flyway connection override is not supported: spring.flyway.url"));
 
         org.assertj.core.api.Assertions.assertThat(DATA_SOURCE_CREATED).isFalse();
     }

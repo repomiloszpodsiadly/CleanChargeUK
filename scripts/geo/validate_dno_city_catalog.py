@@ -4,16 +4,42 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
 GEOMETRY_PATH = ROOT / "cleancharge-frontend/public/maps/dno-regions.geojson"
 CATALOG_PATH = ROOT / "cleancharge-frontend/src/app/features/explore/dno-city-catalog.json"
+CHARGER_SEED_PATH = ROOT / "cleancharge-backend/src/main/resources/db/migration/V3__seed_demo_chargers.sql"
 EXPECTED_IDS = set(range(1, 15))
 KNOWN_IDS = {"Liverpool": 6, "York": 4, "Coventry": 9, "Oxford": 12}
 BELFAST = (-5.9301, 54.5973)
+DEMO_CHARGER_SPECS = {
+    1: ("Aberdeen", Decimal("50.00"), "CCS2"),
+    2: ("Edinburgh", Decimal("150.00"), "CCS2"),
+    3: ("Manchester", Decimal("150.00"), "CCS2"),
+    4: ("Newcastle upon Tyne", Decimal("50.00"), "CCS2"),
+    5: ("Leeds", Decimal("120.00"), "CCS2"),
+    6: ("Liverpool", Decimal("150.00"), "CCS2"),
+    7: ("Cardiff", Decimal("22.00"), "TYPE_2"),
+    8: ("Birmingham", Decimal("150.00"), "CCS2"),
+    9: ("Nottingham", Decimal("50.00"), "CCS2"),
+    10: ("Cambridge", Decimal("22.00"), "TYPE_2"),
+    11: ("Bristol", Decimal("120.00"), "CCS2"),
+    12: ("Southampton", Decimal("150.00"), "CCS2"),
+    13: ("London", Decimal("150.00"), "CCS2"),
+    14: ("Brighton", Decimal("22.00"), "TYPE_2"),
+}
+CHARGER_SEED_ROW = re.compile(
+    r"\(\s*'(?P<id>[^']+)'\s*,\s*'(?P<name>[^']+)'\s*,\s*'(?P<locality>[^']+)'\s*,"
+    r"\s*(?P<longitude>-?\d+(?:\.\d+)?)\s*,\s*(?P<latitude>-?\d+(?:\.\d+)?)\s*,"
+    r"\s*(?P<region_id>\d+)\s*,\s*(?P<power_kw>\d+(?:\.\d+)?)\s*,"
+    r"\s*'(?P<connector>[^']+)'\s*,\s*(?P<active>TRUE|FALSE)\s*\)",
+    re.IGNORECASE,
+)
 
 
 def ring_location(point: tuple[float, float], ring: list[list[float]]) -> int:
@@ -53,6 +79,41 @@ def geometry_contains(point: tuple[float, float], geometry: dict) -> bool:
 def matching_regions(point: tuple[float, float], features: list[dict]) -> list[int]:
     return [feature["properties"]["regionId"] for feature in features
             if geometry_contains(point, feature["geometry"])]
+
+
+def validate_demo_charger_seed(catalog: list[dict]) -> None:
+    sql = CHARGER_SEED_PATH.read_text(encoding="utf-8")
+    rows = [match.groupdict() for match in CHARGER_SEED_ROW.finditer(sql)]
+    if len(rows) != 14:
+        raise ValueError(f"Expected exactly 14 demo charger seed rows; found {len(rows)}")
+
+    catalog_by_name = {city["name"]: city for city in catalog}
+    seen_regions: set[int] = set()
+    for row in rows:
+        region_id = int(row["region_id"])
+        if region_id not in DEMO_CHARGER_SPECS or region_id in seen_regions:
+            raise ValueError(f"Demo charger seed must contain one unique row per DNO region; found {region_id}")
+        expected_locality, expected_power, expected_connector = DEMO_CHARGER_SPECS[region_id]
+        city = catalog_by_name.get(expected_locality)
+        if city is None:
+            raise ValueError(f"Demo charger locality is missing from the city catalogue: {expected_locality}")
+        expected_id = f"demo-{city['key']}-01"
+        if row["id"] != expected_id or row["locality"] != expected_locality \
+                or row["name"] != f"CleanCharge Demo {expected_locality} 01":
+            raise ValueError(f"Unexpected demo charger identity for DNO {region_id}: {row!r}")
+        if city["regionId"] != region_id:
+            raise ValueError(f"{expected_locality} must remain in catalogue DNO {region_id}")
+        if Decimal(row["longitude"]) != Decimal(str(city["longitude"])) \
+                or Decimal(row["latitude"]) != Decimal(str(city["latitude"])):
+            raise ValueError(f"Seed coordinates for {expected_locality} differ from the city catalogue")
+        if Decimal(row["power_kw"]) != expected_power or row["connector"] != expected_connector:
+            raise ValueError(f"Unexpected demo charger connector or synthetic power for {expected_locality}")
+        if row["active"].upper() != "TRUE":
+            raise ValueError(f"Demo charger must be active: {expected_locality}")
+        seen_regions.add(region_id)
+
+    if seen_regions != EXPECTED_IDS:
+        raise ValueError(f"Demo charger seeds must cover all DNO regions; found {sorted(seen_regions)}")
 
 
 def main() -> None:
@@ -96,6 +157,8 @@ def main() -> None:
         keys.add(key)
         names.add(name.casefold())
         counts[region_id] += 1
+
+    validate_demo_charger_seed(catalog)
 
     for name, expected_region_id in KNOWN_IDS.items():
         city = next((item for item in catalog if item["name"] == name), None)

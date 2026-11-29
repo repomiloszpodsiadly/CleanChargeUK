@@ -4,6 +4,11 @@ import com.codibly.cleanchargebackend.energy.api.controller.EnergyMixController;
 import com.codibly.cleanchargebackend.energy.application.EnergyMixService;
 import com.codibly.cleanchargebackend.energy.domain.*;
 import com.codibly.cleanchargebackend.geography.api.controller.RegionCatalogController;
+import com.codibly.cleanchargebackend.identity.application.SessionService;
+import com.codibly.cleanchargebackend.identity.application.SessionTokenCodec;
+import com.codibly.cleanchargebackend.identity.application.IdentityUnavailableException;
+import com.codibly.cleanchargebackend.identity.application.SessionRateLimitExceededException;
+import com.codibly.cleanchargebackend.identity.api.controller.SessionController;
 import com.codibly.cleanchargebackend.planner.api.controller.ChargingWindowController;
 import com.codibly.cleanchargebackend.planner.application.OptimalChargingWindowService;
 import com.codibly.cleanchargebackend.planner.domain.ForecastCoverage;
@@ -11,6 +16,7 @@ import com.codibly.cleanchargebackend.planner.domain.OptimalChargingWindow;
 import com.codibly.cleanchargebackend.planner.domain.WindowStatus;
 import com.codibly.cleanchargebackend.shared.config.SecurityConfig;
 import com.codibly.cleanchargebackend.shared.exception.DependencyUnavailableException;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -23,6 +29,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import java.util.List;
 import java.time.Instant;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
@@ -34,7 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(controllers = {EnergyMixController.class, ChargingWindowController.class,
-        RegionCatalogController.class})
+        RegionCatalogController.class, SessionController.class})
 @AutoConfigureMockMvc
 @Import({SecurityConfig.class, ApiProblemFactory.class, ApiExceptionHandler.class})
 class ApiSecurityAndErrorsTest {
@@ -47,6 +54,9 @@ class ApiSecurityAndErrorsTest {
 
     @MockitoBean
     OptimalChargingWindowService optimalChargingWindowService;
+
+    @MockitoBean
+    SessionService sessionService;
 
     @Test
     void canonicalReadRoutesArePublic() throws Exception {
@@ -116,17 +126,81 @@ class ApiSecurityAndErrorsTest {
 
     @Test
     void csrfRejectionIsCorrelatedAndUsesProblemDetails() throws Exception {
-        var result = mockMvc.perform(post("/api/v1/energy/daily"))
+        var result = mockMvc.perform(post("/api/v1/energy/daily").header("Origin", "http://localhost:3000"))
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"))
+                .andExpect(jsonPath("$.code").value("CSRF_INVALID"))
                 .andExpect(jsonPath("$.traceId").isNotEmpty())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andReturn();
 
         String traceId = result.getResponse().getHeader(RequestCorrelationFilter.TRACE_ID_HEADER);
         org.assertj.core.api.Assertions.assertThat(traceId).matches("[A-Za-z0-9-]{8,64}");
         org.assertj.core.api.Assertions.assertThat(result.getResponse().getContentAsString())
                 .contains("\"traceId\":\"" + traceId + "\"");
+    }
+
+    @Test
+    void stateChangingRequestsRequireOneExactAllowedOrigin() throws Exception {
+        for (String origin : new String[]{null, "null", "http://localhost:3000.attacker.test", "https://localhost:3000"}) {
+            var request = post("/api/v1/session");
+            if (origin != null) {
+                request.header("Origin", origin);
+            }
+            mockMvc.perform(request)
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("ORIGIN_FORBIDDEN"));
+        }
+
+        mockMvc.perform(post("/api/v1/session").header("Origin", "http://localhost:3000"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+
+        mockMvc.perform(post("/api/v1/session")
+                        .header("Origin", "http://localhost:3000", "http://localhost:3000")
+                        .header("X-Forwarded-Host", "localhost:3000"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ORIGIN_FORBIDDEN"));
+    }
+
+    @Test
+    void reservationIdentityIsCookieBackedAndPersistenceFailuresReturnSanitized503() throws Exception {
+        String token = "A".repeat(43);
+        when(sessionService.findActive(token)).thenReturn(java.util.Optional.empty());
+        mockMvc.perform(get("/api/v1/reservations").cookie(new Cookie("CCUK_SESSION", token)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("SESSION_REQUIRED"))
+                .andExpect(header().string("Cache-Control", "no-store"));
+
+        when(sessionService.findActive(token)).thenThrow(new IdentityUnavailableException(
+                new IllegalStateException("private database detail")));
+        var failure = mockMvc.perform(get("/api/v1/reservations")
+                        .cookie(new Cookie("CCUK_SESSION", token))
+                        .header("X-Owner-Id", UUID.randomUUID().toString()))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("DEPENDENCY_UNAVAILABLE"))
+                .andExpect(jsonPath("$.detail").value("Booking services are temporarily unavailable. Please try again later."))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn();
+        org.assertj.core.api.Assertions.assertThat(failure.getResponse().getContentAsString())
+                .doesNotContain("private database detail")
+                .doesNotContain(SessionTokenCodec.sha256Hex(token));
+    }
+
+    @Test
+    void sessionCreationRateLimitUses429ProblemDetails() throws Exception {
+        var csrf = mockMvc.perform(get("/api/v1/session/csrf")).andReturn().getResponse().getCookie("XSRF-TOKEN");
+        org.assertj.core.api.Assertions.assertThat(csrf).isNotNull();
+        when(sessionService.bootstrap(org.mockito.ArgumentMatchers.any()))
+                .thenThrow(new SessionRateLimitExceededException());
+
+        mockMvc.perform(post("/api/v1/session")
+                        .cookie(csrf)
+                        .header("X-XSRF-TOKEN", csrf.getValue())
+                        .header("Origin", "http://localhost:3000"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("SESSION_RATE_LIMITED"))
+                .andExpect(header().string("Cache-Control", "no-store"));
     }
 
     @Test

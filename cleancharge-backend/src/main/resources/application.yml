@@ -1,3 +1,6 @@
+app:
+  allowed-write-origins: "${APP_ALLOWED_WRITE_ORIGINS:http://localhost:3000,http://127.0.0.1:3000,http://localhost:4200,http://127.0.0.1:4200}"
+
 spring:
   application:
     name: cleancharge-backend
@@ -75,6 +78,10 @@ management:
           include: readinessState
 
 cleancharge:
+  identity:
+    session:
+      cookie-secure: false
+      creation-limit-per-minute: ${SESSION_CREATION_LIMIT_PER_MINUTE:100}
   carbon-api:
     base-url: ${CARBON_API_BASE_URL:https://api.carbonintensity.org.uk}
     connect-timeout: 2s

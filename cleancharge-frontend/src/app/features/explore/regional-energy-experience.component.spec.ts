@@ -1,7 +1,10 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { provideRouter } from '@angular/router';
+import { Subject, of } from 'rxjs';
 
 import { EnergyApiService } from '../../core/services/energy-api.service';
+import { Charger } from '../../core/models/charging.model';
+import { ChargingApiService } from '../../core/services/charging-api.service';
 import { RegionalEnergyForecastBatch } from '../../core/models/energy.model';
 import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
 import { RegionalEnergyExperienceComponent } from './regional-energy-experience.component';
@@ -12,6 +15,7 @@ const mapMockState = vi.hoisted(() => ({
   instances: [] as unknown[],
   popups: [] as { text: string; removed: boolean; added: boolean }[],
   queryFeatureRegionId: null as number | null,
+  queryFeatureChargerId: null as string | null,
 }));
 
 vi.mock('maplibre-gl', () => {
@@ -53,6 +57,11 @@ vi.mock('maplibre-gl', () => {
     addLayer(layer: { id: string; type: string; [key: string]: unknown }): void { this.layers.set(layer.id, layer); }
     getLayer(id: string): { id: string; type: string; [key: string]: unknown } | undefined { return this.layers.get(id); }
     removeLayer(id: string): void { this.layers.delete(id); }
+    moveLayer(id: string, beforeId?: string): void { this.operations.push(`moveLayer:${id}:${beforeId ?? ''}`); }
+    setLayoutProperty(layerId: string, property: string, value: unknown): void {
+      const layer = this.layers.get(layerId);
+      if (layer) layer['layout'] = { ...(layer['layout'] as object ?? {}), [property]: value };
+    }
     setPaintProperty(layerId: string, property: string, value: unknown): void {
       this.paintUpdates.push({ layerId, property, value });
     }
@@ -60,7 +69,17 @@ vi.mock('maplibre-gl', () => {
       this.featureStates.push({ ...target, state });
     }
     getCanvas(): { style: { cursor: string } } { return this.canvas; }
-    queryRenderedFeatures(): { id: number; properties: { regionId: number }; layer: { id: string } }[] {
+    queryRenderedFeatures(_point?: unknown, options?: { layers?: string[] }): {
+      id: number | string; properties: { regionId?: number; chargerId?: string }; layer: { id: string };
+    }[] {
+      if (options?.layers?.includes('cleancharge-demo-chargers')) {
+        const chargerId = mapMockState.queryFeatureChargerId;
+        return chargerId === null ? [] : [{
+          id: chargerId,
+          properties: { chargerId },
+          layer: { id: 'cleancharge-demo-chargers' },
+        }];
+      }
       const regionId = mapMockState.queryFeatureRegionId;
       return regionId === null ? [] : [{
         id: regionId,
@@ -98,6 +117,9 @@ vi.mock('maplibre-gl', () => {
 describe('RegionalEnergyExperienceComponent', () => {
   let fixture: ComponentFixture<RegionalEnergyExperienceComponent>;
   let store: RegionalForecastStore;
+  let chargerCatalog: Subject<readonly Charger[]>;
+  let chargerRetry: Subject<readonly Charger[]>;
+  let chargingApi: { getChargers: ReturnType<typeof vi.fn>; retryChargers: ReturnType<typeof vi.fn> };
   let fixtureDestroyed = false;
   const slotMs = 30 * 60 * 1000;
   const firstSlot = Math.ceil(Date.now() / slotMs) * slotMs;
@@ -140,16 +162,33 @@ describe('RegionalEnergyExperienceComponent', () => {
     }),
   });
 
+  const chargerFixture = (): Charger[] => [
+    { id: 'demo-edinburgh-01', name: 'Demo Edinburgh', locality: 'Edinburgh', regionId: 2, latitude: 55.9533, longitude: -3.1883, powerKw: 150, connector: 'CCS2', chargingType: 'DC', source: 'DEMO', active: true },
+    { id: 'demo-london-01', name: 'Demo London', locality: 'London', regionId: 13, latitude: 51.5072, longitude: -0.1276, powerKw: 22, connector: 'TYPE_2', chargingType: 'AC', source: 'DEMO', active: true },
+    { id: 'demo-liverpool-01', name: 'Demo Liverpool', locality: 'Liverpool', regionId: 6, latitude: 53.4084, longitude: -2.9916, powerKw: 150, connector: 'CCS2', chargingType: 'DC', source: 'DEMO', active: true },
+  ];
+
   beforeEach(async () => {
     mapMockState.throwOnConstruct = true;
     mapMockState.instances.length = 0;
     mapMockState.popups.length = 0;
     mapMockState.queryFeatureRegionId = null;
+    mapMockState.queryFeatureChargerId = null;
+    chargerCatalog = new Subject<readonly Charger[]>();
+    chargerRetry = new Subject<readonly Charger[]>();
+    chargingApi = {
+      getChargers: vi.fn(() => chargerCatalog.asObservable()),
+      retryChargers: vi.fn(() => chargerRetry.asObservable()),
+    };
     fixtureDestroyed = false;
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => geometryFixture() })));
     await TestBed.configureTestingModule({
       imports: [RegionalEnergyExperienceComponent],
-      providers: [{ provide: EnergyApiService, useValue: { getRegionalForecastBatch: vi.fn(() => of(batch())) } }],
+      providers: [
+        { provide: EnergyApiService, useValue: { getRegionalForecastBatch: vi.fn(() => of(batch())) } },
+        { provide: ChargingApiService, useValue: chargingApi },
+        provideRouter([]),
+      ],
     }).compileComponents();
     store = TestBed.inject(RegionalForecastStore);
     fixture = TestBed.createComponent(RegionalEnergyExperienceComponent);
@@ -184,7 +223,7 @@ describe('RegionalEnergyExperienceComponent', () => {
       handlers: Map<string, ((event: unknown) => void)[]>;
       removed: boolean;
     };
-    await vi.waitFor(() => expect(map.layers.size).toBe(4));
+    await vi.waitFor(() => expect(map.layers.size).toBeGreaterThanOrEqual(4));
     return map;
   };
 
@@ -225,6 +264,117 @@ describe('RegionalEnergyExperienceComponent', () => {
     fixture.detectChanges();
     expect(store.selection.regionId).toBe(13);
     expect(londonButton.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps the station list usable without WebGL and retries a failed catalogue independently', async () => {
+    chargerCatalog.error(new Error('temporary catalogue outage'));
+    await vi.waitFor(() => expect(fixture.componentInstance.chargerState).toBe('error'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Regional energy and the planner still work');
+    expect(fixture.componentInstance.state.kind).not.toBe('error');
+
+    (fixture.nativeElement.querySelector('.charger-notice--error .inline-action') as HTMLButtonElement).click();
+    chargerRetry.next(chargerFixture());
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('.charger-row')).toHaveLength(3);
+    const london = [...fixture.nativeElement.querySelectorAll('.charger-row')]
+      .find((button: HTMLButtonElement) => button.textContent?.includes('Demo London')) as HTMLButtonElement;
+    london.click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.charger-detail')?.textContent).toContain('London');
+    expect(fixture.nativeElement.querySelector('.charger-detail__action')?.getAttribute('href'))
+      .toBe('/reservations?chargerId=demo-london-01');
+    expect(fixture.nativeElement.textContent).toContain('physical charging or payment');
+  });
+
+  it('filters the local catalogue, clears incompatible selection, and performs no extra API requests', async () => {
+    const energyApi = TestBed.inject(EnergyApiService) as unknown as { getRegionalForecastBatch: ReturnType<typeof vi.fn> };
+    expect(chargingApi.getChargers).toHaveBeenCalledTimes(1);
+    chargerCatalog.next(chargerFixture());
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('.charger-row')).toHaveLength(3);
+
+    const search = fixture.nativeElement.querySelector('.charger-filters input') as HTMLInputElement;
+    search.value = 'london';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('.charger-row')).toHaveLength(1);
+    (fixture.nativeElement.querySelector('.charger-row') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.selectedChargerId).toBe('demo-london-01');
+    expect(store.selection.regionId).toBe(13);
+
+    search.value = 'edinburgh';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.selectedChargerId).toBeNull();
+    expect(fixture.nativeElement.querySelectorAll('.charger-row')).toHaveLength(1);
+
+    fixture.componentInstance.selectMetric('intensity');
+    fixture.componentInstance.moveSlot(1);
+    expect(chargingApi.getChargers).toHaveBeenCalledTimes(1);
+    expect(energyApi.getRegionalForecastBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('installs station markers when the map is ready before the catalogue and uses exact API coordinates', async () => {
+    const map = await createInteractiveMap() as unknown as {
+      layers: Map<string, { id: string; type: string; layout?: Record<string, unknown> }>;
+      sources: Map<string, { definition: { data: { features: { id: string; geometry: { coordinates: number[] } }[] } }; setData: ReturnType<typeof vi.fn> }>;
+    };
+    expect(map.layers.size).toBe(4);
+    chargerCatalog.next(chargerFixture());
+    fixture.detectChanges();
+    expect(map.layers.has('cleancharge-demo-chargers')).toBe(true);
+    expect(map.layers.get('cleancharge-demo-chargers')?.layout?.['visibility']).toBe('none');
+    expect(map.sources.get('cleancharge-demo-chargers')?.definition).toMatchObject({ promoteId: 'chargerId' });
+    const sourceData = map.sources.get('cleancharge-demo-chargers')!.definition.data;
+    expect(sourceData.features).toHaveLength(3);
+    expect(sourceData.features.find((feature) => feature.id === 'demo-london-01')?.geometry.coordinates)
+      .toEqual([-0.1276, 51.5072]);
+
+    fixture.componentInstance.toggleChargersVisible();
+    expect(map.layers.get('cleancharge-demo-chargers')?.layout?.['visibility']).toBe('visible');
+    expect(map.sources.get('cleancharge-demo-chargers')?.setData).toHaveBeenCalled();
+  });
+
+  it('installs the catalogue before map readiness and gives a marker click priority over a region feature', async () => {
+    chargerCatalog.next(chargerFixture());
+    fixture.detectChanges();
+    const map = await createInteractiveMap() as unknown as {
+      layers: Map<string, unknown>;
+      handlers: Map<string, ((event: unknown) => void)[]>;
+    };
+    expect(map.layers.size).toBe(5);
+    expect(map.layers.has('cleancharge-demo-chargers')).toBe(true);
+    fixture.componentInstance.toggleChargersVisible();
+    mapMockState.queryFeatureChargerId = 'demo-london-01';
+    mapMockState.queryFeatureRegionId = 6;
+    map.handlers.get('click')?.forEach((handler) => handler({ point: { x: 10, y: 10 }, lngLat: { lng: -0.1276, lat: 51.5072 } }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.selectedChargerId).toBe('demo-london-01');
+    expect(store.selection.regionId).toBe(13);
+    expect(mapMockState.popups).toHaveLength(0);
+  });
+
+  it('rehydrates one selected marker after map retry and removes the map cleanly on destroy', async () => {
+    chargerCatalog.next(chargerFixture());
+    fixture.detectChanges();
+    const firstMap = await createInteractiveMap() as unknown as { removed: boolean };
+    fixture.componentInstance.selectCharger('demo-london-01');
+    fixture.componentInstance.retryMap();
+    await vi.waitFor(() => expect(mapMockState.instances).toHaveLength(2));
+    const secondMap = mapMockState.instances[1] as {
+      layers: Map<string, unknown>;
+      sources: Map<string, { setData: ReturnType<typeof vi.fn> }>;
+      removed: boolean;
+    };
+    await vi.waitFor(() => expect(secondMap.layers.size).toBe(5));
+    expect(firstMap.removed).toBe(true);
+    expect(secondMap.sources.get('cleancharge-demo-chargers')?.setData).toHaveBeenCalled();
+    expect(fixture.componentInstance.selectedChargerId).toBe('demo-london-01');
+    fixture.destroy();
+    fixtureDestroyed = true;
+    expect(secondMap.removed).toBe(true);
   });
 
   it('keeps metric and time controls local and sends the selected region to the planner action', async () => {
