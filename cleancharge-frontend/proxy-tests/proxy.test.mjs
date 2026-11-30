@@ -95,6 +95,39 @@ test('forwards the secure host-only booking and CSRF cookie contract unchanged',
   ]);
 });
 
+test('forwards owner-scoped reservation DELETE and preserves its empty private 204 response', async () => {
+  let upstreamRequest;
+  globalThis.fetch = async (url, init) => {
+    upstreamRequest = { url, init };
+    return new Response(null, {
+      status: 204,
+      headers: { 'cache-control': 'no-store', 'x-trace-id': 'delete-trace-1234' },
+    });
+  };
+  const response = await onRequest({
+    request: request('/api/v1/reservations/1f0b4d36-927c-43c6-bd49-5810349509f7', {
+      method: 'DELETE',
+      headers: {
+        cookie: '__Host-CCUK_SESSION=session; __Host-XSRF-TOKEN=csrf',
+        origin: 'https://frontend.example',
+        'x-xsrf-token': 'csrf',
+      },
+    }),
+    env,
+  });
+
+  assert.equal(upstreamRequest.url, 'https://backend.example/api/v1/reservations/1f0b4d36-927c-43c6-bd49-5810349509f7');
+  assert.equal(upstreamRequest.init.method, 'DELETE');
+  assert.equal(upstreamRequest.init.headers.get('cookie'), '__Host-CCUK_SESSION=session; __Host-XSRF-TOKEN=csrf');
+  assert.equal(upstreamRequest.init.headers.get('origin'), 'https://frontend.example');
+  assert.equal(upstreamRequest.init.headers.get('x-xsrf-token'), 'csrf');
+  assert.equal(upstreamRequest.init.body, undefined);
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('x-trace-id'), 'delete-trace-1234');
+  assert.equal(await response.text(), '');
+});
+
 test('passes valid canonical Problem Details and preserves multiple cookies and trace ID', async () => {
   const traceId = 'upstream-trace-1234';
   globalThis.fetch = async () => new Response(JSON.stringify({

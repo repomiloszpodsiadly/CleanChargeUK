@@ -14,7 +14,6 @@ import {
   inject,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import type { Feature, FeatureCollection, Point } from 'geojson';
 import type { Map as MapLibreMap, MapMouseEvent, Popup } from 'maplibre-gl';
 
 import { Charger } from '../../core/models/charging.model';
@@ -27,29 +26,15 @@ import { ValidatedRegionalBatch, ValidatedRegionalForecast } from './regional-fo
 import { formatLondonInstant, parseLondonInstant } from '../../shared/london-time';
 import { FORECAST_MAXIMUM_AGE_MS, FORECAST_REFRESH_AFTER_MS } from '../../shared/forecast-freshness';
 import { assessRegionalMetricAge, RegionalMetricFreshness } from './regional-metric-freshness';
-
-interface GeometryFeature extends Feature {
-  id: number;
-  properties: {
-    regionId: number;
-    name: string;
-    shortName?: string;
-    labelPoint: [number, number];
-  };
-}
-
-interface GeometryCollection extends FeatureCollection {
-  features: GeometryFeature[];
-}
-
-interface MapSearchResult {
-  key: string;
-  kind: 'city' | 'region';
-  label: string;
-  context: string;
-  regionId: number;
-  city?: DnoCity;
-}
+import {
+  createChargerFeatureCollection,
+  createRegionalLabelFeatureCollection,
+  createSelectedCityFeatureCollection,
+} from './regional-map-feature-collections';
+import { regionalGeometryBounds, validateRegionalGeometry } from './regional-map-geometry';
+import type { RegionGeometryCollection } from './regional-map-geometry';
+import { searchRegionalLocations } from './regional-map-search';
+import type { MapSearchResult } from './regional-map-search';
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/fiord';
 const GEOMETRY_URL = '/maps/dno-regions.geojson';
@@ -88,7 +73,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   private map: MapLibreMap | null = null;
   private maplibre: typeof import('maplibre-gl') | null = null;
   private popup: Popup | null = null;
-  private geometry: GeometryCollection | null = null;
+  private geometry: RegionGeometryCollection | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private clockTimer: ReturnType<typeof setTimeout> | null = null;
   private styleTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -209,29 +194,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
   }
 
   get searchResults(): MapSearchResult[] {
-    const query = normalizeSearchText(this.searchQuery);
-    if (query.length === 0) return [];
-    const cities: MapSearchResult[] = DNO_CITIES
-      .filter((city) => [city.name, ...(city.aliases ?? [])].some((term) => normalizeSearchText(term).includes(query)))
-      .map((city) => ({
-        key: `city:${city.key}`,
-        kind: 'city',
-        label: city.name,
-        context: `DNO ${city.regionId} · ${displayNameForRegion(city.regionId)}`,
-        regionId: city.regionId,
-        city,
-      }));
-    const regions: MapSearchResult[] = this.regions
-      .filter((region) => [region.name, region.shortName, displayNameForRegion(region.id)]
-        .some((term) => normalizeSearchText(term).includes(query)))
-      .map((region) => ({
-        key: `region:${region.id}`,
-        kind: 'region',
-        label: displayNameForRegion(region.id),
-        context: `DNO region ${region.id}`,
-        regionId: region.id,
-      }));
-    return [...cities, ...regions].slice(0, 12);
+    return searchRegionalLocations(this.searchQuery);
   }
 
   get selectedRegionData(): ValidatedRegionalForecast | null {
@@ -458,20 +421,6 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     }
   }
 
-  private makeChargerCollection(): FeatureCollection<Point> {
-    const features: Feature<Point>[] = this.chargers.map((charger) => ({
-      type: 'Feature',
-      id: charger.id,
-      geometry: { type: 'Point', coordinates: [charger.longitude, charger.latitude] },
-      properties: {
-        chargerId: charger.id,
-        selected: charger.id === this.selectedChargerId,
-        name: charger.name,
-      },
-    }));
-    return { type: 'FeatureCollection', features };
-  }
-
   private installChargerLayer(): void {
     const map = this.map;
     if (!map || !this.styleReady || this.chargerState !== 'ready') return;
@@ -479,7 +428,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       if (!map.getSource(CHARGER_SOURCE_ID)) {
         map.addSource(CHARGER_SOURCE_ID, {
           type: 'geojson',
-          data: this.makeChargerCollection(),
+          data: createChargerFeatureCollection(this.chargers, this.selectedChargerId),
           promoteId: 'chargerId',
         });
       }
@@ -521,7 +470,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       return;
     }
     const source = this.map.getSource(CHARGER_SOURCE_ID) as import('maplibre-gl').GeoJSONSource | undefined;
-    source?.setData(this.makeChargerCollection());
+    source?.setData(createChargerFeatureCollection(this.chargers, this.selectedChargerId));
     this.setChargerLayerVisibility();
   }
 
@@ -677,7 +626,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
       const response = await fetch(GEOMETRY_URL, { headers: { Accept: 'application/geo+json, application/json' } });
       if (!response.ok) throw new Error('Geometry request failed');
       const payload: unknown = await response.json();
-      const geometry = validateGeometry(payload);
+      const geometry = validateRegionalGeometry(payload);
       if (this.destroyed) return;
       this.geometry = geometry;
       this.geometryLoading = false;
@@ -731,7 +680,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
           'line-opacity': 0.92,
         },
       }, before);
-      const labels = this.makeLabelCollection();
+      const labels = createRegionalLabelFeatureCollection(this.geometry, this.regions, this.regionValues, this.metric);
       this.map.addSource(LABEL_SOURCE_ID, { type: 'geojson', data: labels, promoteId: 'regionId' });
       this.map.addLayer({
         id: LABEL_LAYER_ID,
@@ -753,7 +702,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
         },
       }, before);
 
-      this.map.addSource(CITY_SOURCE_ID, { type: 'geojson', data: this.makeSelectedCityCollection() });
+      this.map.addSource(CITY_SOURCE_ID, { type: 'geojson', data: createSelectedCityFeatureCollection(this.selectedCity) });
       this.map.addLayer({
         id: CITY_LAYER_ID,
         type: 'circle',
@@ -819,52 +768,17 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     }
   }
 
-  private makeLabelCollection(): FeatureCollection<Point> {
-    const features: Feature<Point>[] = (this.geometry?.features ?? []).map((feature) => {
-      const region = this.regions.find((candidate) => candidate.id === feature.properties.regionId);
-      return {
-        type: 'Feature',
-        id: feature.properties.regionId,
-        geometry: { type: 'Point', coordinates: feature.properties.labelPoint },
-        properties: {
-          regionId: feature.properties.regionId,
-          shortName: region?.shortName ?? feature.properties.name,
-          labelText: this.labelText(feature.properties.regionId, region?.shortName ?? feature.properties.name),
-          fullLabelText: this.labelText(feature.properties.regionId, displayNameForRegion(feature.properties.regionId)),
-        },
-      };
-    });
-    return { type: 'FeatureCollection', features };
-  }
-
-  private labelText(regionId: number, name: string): string {
-    const value = this.regionValues.find((item) => item.id === regionId)?.value ?? null;
-    const label = value === null ? '—' : this.metric === 'clean' ? `${Math.round(value)}%` : `${Math.round(value)}`;
-    return `${name} · ${label}`;
-  }
-
-  private makeSelectedCityCollection(): FeatureCollection<Point> {
-    const city = this.selectedCity;
-    const features: Feature<Point>[] = city === null ? [] : [{
-      type: 'Feature',
-      id: city.key,
-      geometry: { type: 'Point', coordinates: [city.longitude, city.latitude] },
-      properties: { cityKey: city.key, name: city.name, regionId: city.regionId },
-    }];
-    return { type: 'FeatureCollection', features };
-  }
-
   private updateMapValues(): void {
     if (this.map?.getLayer(FILL_LAYER_ID)) {
       this.map.setPaintProperty(FILL_LAYER_ID, 'fill-color', mapColorExpression(this.metric));
     }
     if (this.map?.getSource(LABEL_SOURCE_ID) && this.geometry) {
       const source = this.map.getSource(LABEL_SOURCE_ID) as import('maplibre-gl').GeoJSONSource;
-      source.setData(this.makeLabelCollection());
+      source.setData(createRegionalLabelFeatureCollection(this.geometry, this.regions, this.regionValues, this.metric));
     }
     if (this.map?.getSource(CITY_SOURCE_ID)) {
       const source = this.map.getSource(CITY_SOURCE_ID) as import('maplibre-gl').GeoJSONSource;
-      source.setData(this.makeSelectedCityCollection());
+      source.setData(createSelectedCityFeatureCollection(this.selectedCity));
     }
     this.setFeatureStates();
   }
@@ -1078,7 +992,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
 
   private fitMapToRegions(duration: number): void {
     if (!this.map || !this.geometry) return;
-    const bounds = geometryBounds(this.geometry.features);
+    const bounds = regionalGeometryBounds(this.geometry.features);
     if (!bounds) return;
     this.resizeMapIfReady(this.map);
     this.map.fitBounds(bounds, {
@@ -1092,7 +1006,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     if (!this.map || !this.geometry) return;
     const feature = this.geometry.features.find((item) => item.properties.regionId === regionId);
     if (!feature) return;
-    const bounds = geometryBounds([feature]);
+    const bounds = regionalGeometryBounds([feature]);
     if (!bounds) return;
     this.resizeMapIfReady(this.map);
     this.map.fitBounds(bounds, { padding: 42, maxZoom: 7.5, duration });
@@ -1103,7 +1017,7 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     this.resizeMapIfReady(this.map);
     if (this.map.getSource(CITY_SOURCE_ID)) {
       const source = this.map.getSource(CITY_SOURCE_ID) as import('maplibre-gl').GeoJSONSource;
-      source.setData(this.makeSelectedCityCollection());
+      source.setData(createSelectedCityFeatureCollection(this.selectedCity));
     }
     this.map.flyTo({
       center: [city.longitude, city.latitude],
@@ -1156,69 +1070,4 @@ export class RegionalEnergyExperienceComponent implements AfterViewInit, OnDestr
     if (ageStatus === 'refresh') return `${numeric} · Refresh`;
     return this.selectedSlotHasEnded ? `${numeric} · Historical` : numeric;
   }
-}
-
-function validateGeometry(payload: unknown): GeometryCollection {
-  if (typeof payload !== 'object' || payload === null || !('type' in payload)
-      || payload.type !== 'FeatureCollection' || !('features' in payload) || !Array.isArray(payload.features)) {
-    throw new Error('Invalid boundary collection');
-  }
-  const features = payload.features as unknown[];
-  if (features.length !== DNO_REGIONS.length) throw new Error('Unexpected DNO region count');
-  const ids = new Set<number>();
-  const valid = features.map((raw): GeometryFeature => {
-    if (typeof raw !== 'object' || raw === null || !('id' in raw) || !('properties' in raw)
-        || !('geometry' in raw) || typeof raw.properties !== 'object' || raw.properties === null) {
-      throw new Error('Invalid boundary feature');
-    }
-    const feature = raw as Feature;
-    const properties = feature.properties as Record<string, unknown>;
-    const id = properties['regionId'];
-    const labelPoint = properties['labelPoint'];
-    if (!Number.isInteger(id) || !DNO_REGIONS.some((region) => region.id === id) || ids.has(id as number)
-        || !Array.isArray(labelPoint) || labelPoint.length !== 2
-        || labelPoint.some((coordinate) => typeof coordinate !== 'number' || !Number.isFinite(coordinate))
-        || typeof properties['name'] !== 'string'
-        || !feature.geometry || (feature.geometry.type !== 'Polygon' && feature.geometry.type !== 'MultiPolygon')) {
-      throw new Error('Invalid DNO boundary properties');
-    }
-    ids.add(id as number);
-    return { ...feature, id: id as number, properties: {
-      regionId: id as number,
-      name: properties['name'],
-      shortName: typeof properties['shortName'] === 'string' ? properties['shortName'] : undefined,
-      labelPoint: labelPoint as [number, number],
-    } } as GeometryFeature;
-  });
-  if (ids.size !== DNO_REGIONS.length) throw new Error('Incomplete DNO boundary set');
-  return { type: 'FeatureCollection', features: valid } as GeometryCollection;
-}
-
-function collectCoordinates(value: unknown, points: number[][]): void {
-  if (!Array.isArray(value)) return;
-  if (value.length >= 2 && typeof value[0] === 'number' && typeof value[1] === 'number') {
-    points.push([value[0], value[1]]);
-    return;
-  }
-  for (const nested of value) collectCoordinates(nested, points);
-}
-
-function geometryBounds(features: readonly GeometryFeature[]): [[number, number], [number, number]] | null {
-  const points: number[][] = [];
-  for (const feature of features) {
-    if (feature.geometry && 'coordinates' in feature.geometry) {
-      collectCoordinates(feature.geometry.coordinates, points);
-    }
-  }
-  if (points.length === 0) return null;
-  const longitudes = points.map(([longitude]) => longitude);
-  const latitudes = points.map(([, latitude]) => latitude);
-  return [
-    [Math.min(...longitudes), Math.min(...latitudes)],
-    [Math.max(...longitudes), Math.max(...latitudes)],
-  ];
-}
-
-function normalizeSearchText(value: string): string {
-  return value.trim().normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('en-GB');
 }

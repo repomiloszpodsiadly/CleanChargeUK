@@ -9,7 +9,6 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.security.web.csrf.DefaultCsrfToken;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
@@ -21,7 +20,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -80,7 +79,6 @@ class BookingApiPostgresTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.chargerName").value("CleanCharge Demo Manchester 01"))
                 .andExpect(jsonPath("$.durationHours").value(2))
-                .andExpect(jsonPath("$.status").value("CONFIRMED"))
                 .andReturn();
         UUID reservationId = UUID.fromString(read(created).get("id").stringValue());
 
@@ -108,15 +106,89 @@ class BookingApiPostgresTest {
                         .param("from", "2040-03-26T12:00:00Z").param("to", "2040-03-26T13:15:00Z"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.busy.length()").value(0));
 
-        cancel(owner, reservationId).andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("CANCELLED"));
-        mockMvc.perform(get("/api/v1/chargers/demo-manchester-01/availability")
-                        .param("from", from).param("to", to))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.busy.length()").value(0));
-        mockMvc.perform(get("/api/v1/reservations").cookie(owner.session()))
+    }
+
+    @Test
+    void deleteIsOwnerScopedIdempotentReturnsEmpty204AndReleasesTheInterval() throws Exception {
+        BookingSession ownerA = session();
+        BookingSession ownerB = session();
+        MvcResult created = create(ownerA, "demo-manchester-01", START, "2")
+                .andExpect(status().isCreated()).andReturn();
+        UUID reservationId = UUID.fromString(read(created).get("id").stringValue());
+
+        MvcResult foreignDelete = deleteReservation(ownerB, reservationId)
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn();
+        MvcResult missingDelete = deleteReservation(ownerB, UUID.randomUUID())
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn();
+        assertEquals(foreignDelete.getResponse().getStatus(), missingDelete.getResponse().getStatus());
+        assertEquals("", foreignDelete.getResponse().getContentAsString());
+        assertEquals(foreignDelete.getResponse().getContentAsString(), missingDelete.getResponse().getContentAsString());
+        mockMvc.perform(get("/api/v1/reservations").cookie(ownerA.session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1));
+
+        MvcResult deleted = deleteReservation(ownerA, reservationId)
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn();
+        MvcResult repeatedDelete = deleteReservation(ownerA, reservationId)
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn();
+        assertEquals("", deleted.getResponse().getContentAsString());
+        assertEquals("", repeatedDelete.getResponse().getContentAsString());
+
+        mockMvc.perform(get("/api/v1/reservations").cookie(ownerA.session()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.items[0].status").value("CANCELLED"));
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.items.length()").value(0));
+        mockMvc.perform(get("/api/v1/chargers/demo-manchester-01/availability")
+                        .param("from", "2040-03-26T12:00:00Z").param("to", "2040-03-26T18:00:00Z"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.busy.length()").value(0));
+        assertEquals(0L, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM cleancharge.reservations WHERE id = ?", Long.class, reservationId));
+
+        MvcResult rebooked = create(ownerB, "demo-manchester-01", START, "2")
+                .andExpect(status().isCreated()).andReturn();
+        UUID replacementId = UUID.fromString(read(rebooked).get("id").stringValue());
+        assertEquals(1L, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM cleancharge.reservations WHERE id = ?", Long.class, replacementId));
+    }
+
+    @Test
+    void deleteRequiresSessionCsrfAndAnAllowedOriginAndRejectsMalformedIds() throws Exception {
+        String path = "/api/v1/reservations/" + UUID.randomUUID();
+        mockMvc.perform(delete(path).header("Origin", ORIGIN))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CSRF_INVALID"))
+                .andExpect(header().string("Cache-Control", "no-store"));
+
+        BookingSession owner = session();
+        mockMvc.perform(delete(path).header("Origin", ORIGIN).cookie(owner.session()))
+                .andExpect(status().isForbidden())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        mockMvc.perform(delete(path).header("Origin", ORIGIN).cookie(owner.session(), owner.csrf())
+                        .header("X-XSRF-TOKEN", "invalid-token"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        mockMvc.perform(delete(path).cookie(owner.session(), owner.csrf())
+                        .header("X-XSRF-TOKEN", owner.csrf().getValue()))
+                .andExpect(status().isForbidden())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        mockMvc.perform(delete(path).header("Origin", "https://attacker.example")
+                        .cookie(owner.session(), owner.csrf())
+                        .header("X-XSRF-TOKEN", owner.csrf().getValue()))
+                .andExpect(status().isForbidden())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        mockMvc.perform(delete("/api/v1/reservations/not-a-uuid")
+                        .header("Origin", ORIGIN).cookie(owner.session(), owner.csrf())
+                        .header("X-XSRF-TOKEN", owner.csrf().getValue()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
+                .andExpect(header().string("Cache-Control", "no-store"));
     }
 
     @Test
@@ -145,7 +217,7 @@ class BookingApiPostgresTest {
     }
 
     @Test
-    void listIsOwnerScopedStablePagedAndRangeQueryReturnsOnlyConfirmedOverlaps() throws Exception {
+    void listIsOwnerScopedStablePagedAndRangeQueryReturnsOnlyOverlappingReservations() throws Exception {
         BookingSession ownerA = session();
         BookingSession ownerB = session();
         create(ownerA, "demo-manchester-01", START, "1").andExpect(status().isCreated());
@@ -171,32 +243,21 @@ class BookingApiPostgresTest {
         mockMvc.perform(get("/api/v1/reservations").cookie(ownerA.session())
                         .param("from", "2040-03-26T14:15:00Z").param("to", "2040-03-26T16:15:00Z"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.items[0].status").value("CONFIRMED"));
+                .andExpect(jsonPath("$.items.length()").value(1));
         mockMvc.perform(get("/api/v1/reservations").cookie(ownerA.session()).param("size", "101"))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
-    void namedOverlapConflictIs409AndForeignOrMissingCancellationAreIdentical404s() throws Exception {
+    void namedOverlapConflictIs409() throws Exception {
         BookingSession ownerA = session();
         BookingSession ownerB = session();
-        MvcResult created = create(ownerA, "demo-newcastle-upon-tyne-01", START, "2")
-                .andExpect(status().isCreated()).andReturn();
-        UUID reservationId = UUID.fromString(read(created).get("id").stringValue());
+        create(ownerA, "demo-newcastle-upon-tyne-01", START, "2")
+                .andExpect(status().isCreated());
 
         create(ownerB, "demo-newcastle-upon-tyne-01", START, "2")
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("RESERVATION_CONFLICT"));
-        MvcResult foreign = cancel(ownerB, reservationId)
-                .andExpect(status().isNotFound()).andReturn();
-        MvcResult absent = cancel(ownerB, UUID.randomUUID())
-                .andExpect(status().isNotFound()).andReturn();
-        assertEquals(read(foreign).get("code").stringValue(), read(absent).get("code").stringValue());
-        mockMvc.perform(post("/api/v1/reservations/not-a-uuid/cancel")
-                        .header("Origin", ORIGIN).cookie(ownerA.session(), ownerA.csrf())
-                        .header("X-XSRF-TOKEN", ownerA.csrf().getValue()))
-                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -224,8 +285,8 @@ class BookingApiPostgresTest {
                         + "\",\"durationHours\":" + duration + "}"));
     }
 
-    private org.springframework.test.web.servlet.ResultActions cancel(BookingSession owner, UUID id) throws Exception {
-        return mockMvc.perform(post("/api/v1/reservations/" + id + "/cancel")
+    private ResultActions deleteReservation(BookingSession owner, UUID id) throws Exception {
+        return mockMvc.perform(delete("/api/v1/reservations/" + id)
                 .header("Origin", ORIGIN).cookie(owner.session(), owner.csrf())
                 .header("X-XSRF-TOKEN", owner.csrf().getValue()));
     }

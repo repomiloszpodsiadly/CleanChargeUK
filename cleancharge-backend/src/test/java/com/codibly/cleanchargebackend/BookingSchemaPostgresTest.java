@@ -4,12 +4,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
-import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -32,21 +29,20 @@ class BookingSchemaPostgresTest {
     private static final AtomicLong TEST_INTERVAL_SEQUENCE = new AtomicLong();
     private static final String INSERT_RESERVATION = """
             INSERT INTO cleancharge.reservations
-                (id, charger_id, owner_id, start_at, end_at, created_at, cancelled_at, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, charger_id, owner_id, start_at, end_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             """;
 
     @Autowired
     private JdbcTemplate jdbc;
 
-    @Autowired
-    private DataSource dataSource;
-
     @Test
-    void upgradesFromV1AndSeedsOneActiveChargerForEveryDnoRegion() {
-        assertEquals(3, jdbc.queryForObject("""
-                SELECT COUNT(*) FROM cleancharge.flyway_schema_history
-                WHERE version IN ('1', '2', '3') AND success
+    void initializesOneVersionAndSeedsOneActiveChargerForEveryDnoRegion() {
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM cleancharge.flyway_schema_history WHERE success AND type = 'SQL'
+                """, Integer.class));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM cleancharge.flyway_schema_history WHERE version = '1' AND success
                 """, Integer.class));
         assertEquals(14, jdbc.queryForObject("SELECT COUNT(*) FROM cleancharge.chargers WHERE id LIKE 'demo-%'", Integer.class));
         assertEquals(14, jdbc.queryForObject("""
@@ -74,15 +70,20 @@ class BookingSchemaPostgresTest {
                 SELECT COUNT(*) FROM pg_constraint
                 WHERE conname = 'no_overlap' AND contype = 'x'
                 """, Integer.class));
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema = 'cleancharge' AND table_name = 'reservations'
+                    AND column_name IN ('cancelled_at', 'status')
+                """, Integer.class));
     }
 
     @Test
     void halfOpenIntervalsAllowAdjacencyAndBookingsOnDifferentChargers() {
         UUID ownerId = insertUser();
         Instant start = nextTestInterval();
-        insertReservation("demo-aberdeen-01", ownerId, start, 3600, null, "CONFIRMED");
-        insertReservation("demo-aberdeen-01", ownerId, start.plusSeconds(3600), 3600, null, "CONFIRMED");
-        insertReservation("demo-edinburgh-01", ownerId, start, 3600, null, "CONFIRMED");
+        insertReservation("demo-aberdeen-01", ownerId, start, 3600);
+        insertReservation("demo-aberdeen-01", ownerId, start.plusSeconds(3600), 3600);
+        insertReservation("demo-edinburgh-01", ownerId, start, 3600);
 
         assertEquals(3, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM cleancharge.reservations WHERE owner_id = ?
@@ -90,13 +91,13 @@ class BookingSchemaPostgresTest {
     }
 
     @Test
-    void overlappingConfirmedReservationReportsTheNamedPostgresExclusionViolation() {
+    void overlappingReservationsReportTheNamedPostgresExclusionViolation() {
         UUID ownerId = insertUser();
         Instant start = nextTestInterval();
-        insertReservation("demo-aberdeen-01", ownerId, start, 7200, null, "CONFIRMED");
+        insertReservation("demo-aberdeen-01", ownerId, start, 7200);
 
         DataAccessException failure = assertThrows(DataAccessException.class,
-                () -> insertReservation("demo-aberdeen-01", ownerId, start.plusSeconds(3600), 3600, null, "CONFIRMED"));
+                () -> insertReservation("demo-aberdeen-01", ownerId, start.plusSeconds(3600), 3600));
         SQLException sqlException = findSqlException(failure);
         assertNotNull(sqlException);
         assertEquals("23P01", sqlException.getSQLState());
@@ -104,31 +105,19 @@ class BookingSchemaPostgresTest {
     }
 
     @Test
-    void cancelledRowsDoNotBlockAndDatabaseRejectsInvalidDurationStatusAndForeignKeys() {
+    void databaseRejectsInvalidDurationAndForeignKeys() {
         UUID ownerId = insertUser();
         Instant start = nextTestInterval();
-        insertReservation("demo-aberdeen-01", ownerId, start, 3600, start.plusSeconds(60), "CANCELLED");
-        insertReservation("demo-aberdeen-01", ownerId, start, 3600, null, "CONFIRMED");
+        insertReservation("demo-aberdeen-01", ownerId, start, 3600);
 
         SQLException durationFailure = findSqlException(assertThrows(DataAccessException.class,
-                () -> insertReservation("demo-edinburgh-01", ownerId, start.plusSeconds(7200), 1800, null, "CONFIRMED")));
+                () -> insertReservation("demo-edinburgh-01", ownerId, start.plusSeconds(7200), 1800)));
         assertNotNull(durationFailure);
         assertEquals("23514", durationFailure.getSQLState());
         assertTrue(durationFailure.getMessage().contains("reservations_duration_hours"));
 
-        SQLException cancellationFailure = findSqlException(assertThrows(DataAccessException.class,
-                () -> insertReservation("demo-edinburgh-01", ownerId, start.plusSeconds(10800), 3600, null, "CANCELLED")));
-        assertNotNull(cancellationFailure);
-        assertEquals("23514", cancellationFailure.getSQLState());
-        assertTrue(cancellationFailure.getMessage().contains("reservations_cancellation_consistent"));
-
-        SQLException statusFailure = findSqlException(assertThrows(DataAccessException.class,
-                () -> insertReservation("demo-edinburgh-01", ownerId, start.plusSeconds(14400), 3600, null, "PENDING")));
-        assertNotNull(statusFailure);
-        assertEquals("23514", statusFailure.getSQLState());
-
         SQLException foreignKeyFailure = findSqlException(assertThrows(DataAccessException.class,
-                () -> insertReservation("missing-charger", ownerId, start, 3600, null, "CONFIRMED")));
+                () -> insertReservation("missing-charger", ownerId, start, 3600)));
         assertNotNull(foreignKeyFailure);
         assertEquals("23503", foreignKeyFailure.getSQLState());
 
@@ -159,24 +148,6 @@ class BookingSchemaPostgresTest {
         assertTrue(sqlException.getMessage().contains("demo_users_expiry_after_creation"));
     }
 
-    @Test
-    void seedMigrationCanBeReplayedWithoutDuplicatingSeedsOrOverwritingExistingRows() {
-        String originalName = jdbc.queryForObject("""
-                SELECT name FROM cleancharge.chargers WHERE id = 'demo-aberdeen-01'
-                """, String.class);
-        String preservedName = "Owner managed demo charger name";
-        jdbc.update("UPDATE cleancharge.chargers SET name = ? WHERE id = 'demo-aberdeen-01'", preservedName);
-
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V3__seed_demo_chargers.sql"))
-                .execute(dataSource);
-
-        assertEquals(14, jdbc.queryForObject("SELECT COUNT(*) FROM cleancharge.chargers WHERE id LIKE 'demo-%'", Integer.class));
-        assertEquals(preservedName, jdbc.queryForObject("""
-                SELECT name FROM cleancharge.chargers WHERE id = 'demo-aberdeen-01'
-                """, String.class));
-        jdbc.update("UPDATE cleancharge.chargers SET name = ? WHERE id = 'demo-aberdeen-01'", originalName);
-    }
-
     private UUID insertUser() {
         UUID id = UUID.randomUUID();
         String tokenHash = UUID.randomUUID().toString().replace("-", "")
@@ -192,16 +163,14 @@ class BookingSchemaPostgresTest {
         return BASE_TIME.plusSeconds(TEST_INTERVAL_SEQUENCE.getAndIncrement() * 86_400);
     }
 
-    private void insertReservation(String chargerId, UUID ownerId, Instant start, long durationSeconds,
-                                   Instant cancelledAt, String status) {
+    private void insertReservation(String chargerId, UUID ownerId, Instant start, long durationSeconds) {
         jdbc.update(INSERT_RESERVATION, UUID.randomUUID(), chargerId, ownerId,
-                offset(start), offset(start.plusSeconds(durationSeconds)), offset(BASE_TIME),
-                cancelledAt == null ? null : offset(cancelledAt), status);
+                offset(start), offset(start.plusSeconds(durationSeconds)), offset(BASE_TIME));
     }
 
     private void insertReservationWithOwner(String chargerId, UUID ownerId, Instant start, long durationSeconds) {
         jdbc.update(INSERT_RESERVATION, UUID.randomUUID(), chargerId, ownerId,
-                offset(start), offset(start.plusSeconds(durationSeconds)), offset(BASE_TIME), null, "CONFIRMED");
+                offset(start), offset(start.plusSeconds(durationSeconds)), offset(BASE_TIME));
     }
 
     private void assertCheckConstraint(String expectedConstraint, String latitude, String longitude,

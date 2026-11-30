@@ -1,11 +1,25 @@
+.git/
+.git/**
+.gitignore
+.dockerignore
+.idea/
+.vscode/
+*.iml
+.history/
+
+# Local environment files and Cloudflare state.
 .env
 .env.*
+**/.env
+**/.env.*
+.dev.vars
+.dev.vars.*
+**/.dev.vars
+**/.dev.vars.*
+.wrangler/
+**/.wrangler/
 
-.git/
-.gitignore
-.idea
-*.iml
-
+# Local planning and files outside the backend build inputs.
 promptsandplans/
 promptansplans/
 k8s/
@@ -14,13 +28,13 @@ docs/
 README.md
 cleancharge-backend/ARCHITECTURE.md
 
-target/
-**/target/
-build/
-**/build/
+# Generated dependencies, builds, caches, and temporary files.
 .gradle/
 **/.gradle/
-
+build/
+**/build/
+target/
+**/target/
 node_modules/
 **/node_modules/
 dist/
@@ -31,8 +45,10 @@ dist/
 **/.vite/
 coverage/
 **/coverage/
-
+.tools/
 *.log
 *.tmp
+*.temp
 .DS_Store
 Thumbs.db
+Desktop.ini

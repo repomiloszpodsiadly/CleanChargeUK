@@ -72,15 +72,6 @@ public class ReservationController {
                 .body(mapper.reservationPage(result));
     }
 
-    @PostMapping("/{id}/cancel")
-    public ResponseEntity<ReservationDto> cancel(
-            @AuthenticationPrincipal DemoUserPrincipal owner,
-            @PathVariable UUID id
-    ) {
-        ReservationDto cancelled = mapper.reservation(reservationService.cancel(owner, id));
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cancelled);
-    }
-
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(
             @AuthenticationPrincipal DemoUserPrincipal owner,

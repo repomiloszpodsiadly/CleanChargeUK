@@ -4,7 +4,6 @@ import com.codibly.cleanchargebackend.identity.application.DemoUserPrincipal;
 import com.codibly.cleanchargebackend.identity.infrastructure.persistence.DemoUserEntity;
 import com.codibly.cleanchargebackend.identity.infrastructure.persistence.DemoUserRepository;
 import com.codibly.cleanchargebackend.reservation.domain.InvalidReservationRequestException;
-import com.codibly.cleanchargebackend.reservation.domain.ReservationStatus;
 import com.codibly.cleanchargebackend.reservation.application.CreateReservationCommand;
 import com.codibly.cleanchargebackend.reservation.application.ReservationConflictException;
 import com.codibly.cleanchargebackend.reservation.application.ReservationLimitExceededException;
@@ -72,7 +71,6 @@ class ReservationEnginePostgresTest {
 
         assertEquals(offsetStart, reservation.getStartAt());
         assertEquals(offsetStart.plusSeconds(3600), reservation.getEndAt());
-        assertEquals(ReservationStatus.CONFIRMED, reservation.getStatus());
         assertNotNull(reservation.getId());
         assertEquals(NOW, reservation.getCreatedAt());
 
@@ -152,7 +150,7 @@ class ReservationEnginePostgresTest {
     }
 
     @Test
-    void enforcesTenActiveReservationsAtomicallyAndCancelledRowsReleaseTheLimit() {
+    void enforcesTenReservationsAtomicallyAndDeletionReleasesTheLimit() {
         DemoUserPrincipal owner = newOwner();
         List<ReservationEntity> created = new ArrayList<>();
         for (int index = 0; index < 10; index++) {
@@ -162,47 +160,42 @@ class ReservationEnginePostgresTest {
         assertThrows(ReservationLimitExceededException.class, () -> reservationService.create(owner,
                 new CreateReservationCommand("demo-birmingham-01", NOW.plusSeconds(40_000), 1)));
 
-        reservationService.cancel(owner, created.getFirst().getId());
+        reservationService.delete(owner, created.getFirst().getId());
         ReservationEntity next = reservationService.create(owner,
                 new CreateReservationCommand("demo-birmingham-01", NOW.plusSeconds(40_000), 1));
-        assertEquals(ReservationStatus.CONFIRMED, next.getStatus());
+        assertEquals(10, reservationRepository.count());
     }
 
     @Test
-    void cancellationIsIdempotentOwnerScopedAndAllowsElapsedBookings() {
+    void deletionIsIdempotentOwnerScopedAndRemovesTheReservation() {
         DemoUserPrincipal owner = newOwner();
         DemoUserPrincipal other = newOwner();
         ReservationEntity reservation = reservationService.create(owner,
                 new CreateReservationCommand("demo-aberdeen-01", NOW, 1));
 
-        assertThrows(ReservationNotFoundException.class,
-                () -> reservationService.cancel(other, reservation.getId()));
-        assertThrows(ReservationNotFoundException.class,
-                () -> reservationService.cancel(owner, UUID.randomUUID()));
-
-        clock.set(NOW.plusSeconds(7200));
-        ReservationEntity cancelled = reservationService.cancel(owner, reservation.getId());
-        ReservationEntity repeated = reservationService.cancel(owner, reservation.getId());
-        assertEquals(ReservationStatus.CANCELLED, cancelled.getStatus());
-        assertEquals(NOW.plusSeconds(7200), cancelled.getCancelledAt());
-        assertEquals(cancelled.getCancelledAt(), repeated.getCancelledAt());
+        reservationService.delete(other, reservation.getId());
         assertEquals(1, reservationRepository.count());
+
+        reservationService.delete(owner, reservation.getId());
+        reservationService.delete(owner, reservation.getId());
+        reservationService.delete(owner, UUID.randomUUID());
+        assertEquals(0, reservationRepository.count());
     }
 
     @Test
-    void committedCancellationAllowsImmediateRebookingOfTheInterval() {
+    void committedDeleteAllowsImmediateRebookingOfTheInterval() {
         DemoUserPrincipal owner = newOwner();
         ReservationEntity original = reservationService.create(owner,
                 new CreateReservationCommand("demo-aberdeen-01", NOW, 1));
-        reservationService.cancel(owner, original.getId());
+        reservationService.delete(owner, original.getId());
 
         ReservationEntity replacement = reservationService.create(newOwner(),
                 new CreateReservationCommand("demo-aberdeen-01", NOW, 1));
         assertNotEquals(original.getId(), replacement.getId());
-        assertEquals(2, reservationRepository.count());
+        assertEquals(1, reservationRepository.count());
         assertEquals(1, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM cleancharge.reservations
-                WHERE charger_id = 'demo-aberdeen-01' AND status = 'CONFIRMED'
+                WHERE charger_id = 'demo-aberdeen-01'
                 """, Integer.class));
     }
 

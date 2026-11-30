@@ -175,9 +175,9 @@
         <p class="history-summary">{{ upcomingReservationCount }} upcoming · {{ historyTotal }} total</p>
         <ul class="reservation-list" aria-label="Your reservations">
           @for (reservation of historyItems; track reservation.id) {
-            <li class="reservation-card" [class.reservation-card--cancelled]="reservation.status === 'CANCELLED'">
+            <li class="reservation-card">
               <div class="reservation-card__heading"><strong>{{ displayChargerName(reservation.chargerName) }}</strong>
-                <span class="reservation-status" [class.reservation-status--cancelled]="reservation.status === 'CANCELLED'">{{ reservation.status === 'CANCELLED' ? 'Cancelled' : isUpcoming(reservation) ? 'Upcoming' : 'Completed' }}</span>
+                <span class="reservation-status">{{ isUpcoming(reservation) ? 'Upcoming' : 'Completed' }}</span>
               </div>
               <p>{{ formatInstant(reservation.startAt) }}</p>
               <p class="reservation-card__end">Ends {{ formatInstant(reservation.endAt) }} · {{ reservation.durationHours }} elapsed {{ reservation.durationHours === 1 ? 'hour' : 'hours' }}</p>

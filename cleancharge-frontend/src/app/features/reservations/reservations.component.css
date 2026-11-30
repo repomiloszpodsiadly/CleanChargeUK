@@ -83,11 +83,9 @@
 .history-summary { margin: -.35rem 0 0; color: #8fa8b7; font-size: .68rem; }
 .reservation-list { display: grid; gap: .5rem; max-height: 720px; overflow: auto; margin: 0; padding: 0 .16rem .1rem 0; list-style: none; scrollbar-color: #344b60 transparent; scrollbar-width: thin; }
 .reservation-card { display: grid; gap: .27rem; min-width: 0; padding: .7rem; border: 1px solid #1b3c34; border-radius: 10px; background: rgba(16, 185, 129, .045); }
-.reservation-card--cancelled { border-color: #2c3c4d; background: rgba(100, 116, 139, .055); }
 .reservation-card__heading { display: flex; align-items: flex-start; justify-content: space-between; gap: .5rem; }
 .reservation-card__heading strong { overflow-wrap: anywhere; font-size: .78rem; }
 .reservation-status { flex: 0 0 auto; padding: .2rem .35rem; border-radius: 999px; color: #8fe1c6; background: rgba(16, 185, 129, .12); font-size: .65rem; font-weight: 750; }
-.reservation-status--cancelled { color: #b9c6d1; background: rgba(100, 116, 139, .18); }
 .reservation-card p { margin: 0; color: #d7e5eb; font-size: .7rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .reservation-card__end { color: #9bb2c1 !important; }
 .delete-link { justify-self: start; min-height: 40px; padding: .25rem .4rem; border: 0; color: #89ddd0; background: transparent; font-size: .72rem; font-weight: 750; text-decoration: underline; text-underline-offset: .15em; }

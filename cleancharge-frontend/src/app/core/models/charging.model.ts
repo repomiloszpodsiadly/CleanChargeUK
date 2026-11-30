@@ -32,8 +32,6 @@ export interface ChargerAvailability {
   asOf: string;
 }
 
-export type ReservationStatus = 'CONFIRMED' | 'CANCELLED';
-
 export interface Reservation {
   id: string;
   chargerId: string;
@@ -41,9 +39,7 @@ export interface Reservation {
   startAt: string;
   endAt: string;
   durationHours: number;
-  status: ReservationStatus;
   createdAt: string;
-  cancelledAt: string | null;
 }
 
 export interface ReservationPage {

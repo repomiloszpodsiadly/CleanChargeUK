@@ -1,4 +1,4 @@
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpParams, HttpResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, catchError, map, switchMap, throwError, timeout } from 'rxjs';
 
@@ -30,7 +30,7 @@ export class ReservationApiService {
       timeout({ first: 20_000 }), map((value) => {
         const reservation = validateMutationReservation(value);
         const expectedEnd = Date.parse(request.startAt) + request.durationHours * 60 * 60 * 1000;
-        if (reservation.status !== 'CONFIRMED' || reservation.chargerId !== request.chargerId
+        if (reservation.chargerId !== request.chargerId
             || Date.parse(reservation.startAt) !== Date.parse(request.startAt)
             || Date.parse(reservation.endAt) !== expectedEnd || reservation.durationHours !== request.durationHours) {
           throw new InvalidMutationResponseError();
@@ -39,18 +39,15 @@ export class ReservationApiService {
       })));
   }
 
-  cancelReservation(id: string): Observable<Reservation> {
-    return this.privateMutation(() => this.http.post<Reservation>(`/api/v1/reservations/${encodeURIComponent(id)}/cancel`, null).pipe(
-      timeout({ first: 20_000 }), map((value) => {
-        const reservation = validateMutationReservation(value);
-        if (reservation.id !== id || reservation.status !== 'CANCELLED') throw new InvalidMutationResponseError();
-        return reservation;
-      })));
-  }
-
   deleteReservation(id: string): Observable<void> {
-    return this.privateMutation(() => this.http.delete<void>(`/api/v1/reservations/${encodeURIComponent(id)}`).pipe(
+    return this.privateMutation(() => this.http.delete<unknown>(
+      `/api/v1/reservations/${encodeURIComponent(id)}`,
+      { observe: 'response' },
+    ).pipe(
       timeout({ first: 20_000 }),
+      map((response: HttpResponse<unknown>) => {
+        if (response.status !== 204 || response.body !== null) throw new InvalidMutationResponseError();
+      }),
     ));
   }
 
@@ -106,15 +103,11 @@ function validateMutationReservation(value: unknown): Reservation {
   const validDate = (candidate: unknown) => typeof candidate === 'string' && Number.isFinite(Date.parse(candidate));
   const startMillis = validDate(reservation.startAt) ? Date.parse(reservation.startAt!) : NaN;
   const endMillis = validDate(reservation.endAt) ? Date.parse(reservation.endAt!) : NaN;
-  const cancelledAtValid = validDate(reservation.cancelledAt);
   if (typeof reservation.id !== 'string' || reservation.id.length === 0
       || typeof reservation.chargerId !== 'string' || typeof reservation.chargerName !== 'string' || reservation.chargerName.length === 0
       || !Number.isFinite(startMillis) || !Number.isFinite(endMillis) || endMillis <= startMillis || !validDate(reservation.createdAt)
       || !Number.isInteger(reservation.durationHours) || reservation.durationHours! < 1 || reservation.durationHours! > 6
-      || endMillis - startMillis !== reservation.durationHours! * 60 * 60 * 1000
-      || (reservation.status !== 'CONFIRMED' && reservation.status !== 'CANCELLED')
-      || (reservation.status === 'CONFIRMED' && reservation.cancelledAt !== null)
-      || (reservation.status === 'CANCELLED' && !cancelledAtValid)) {
+      || endMillis - startMillis !== reservation.durationHours! * 60 * 60 * 1000) {
     throw new InvalidMutationResponseError();
   }
   return reservation as Reservation;
