@@ -1,0 +1,27 @@
+# Gradle and Java build output.
+.gradle/
+build/
+target/
+bin/
+out/
+*.class
+
+# JVM diagnostics and temporary files.
+*.hprof
+*.jfr
+*.dump
+hs_err_pid*
+replay_pid*
+*.log
+*.tmp
+
+# Backend-specific IDE files.
+.idea/
+*.iml
+.project
+.classpath
+.settings/
+.factorypath
+.springBeans
+.sts4-cache/
+*.launch

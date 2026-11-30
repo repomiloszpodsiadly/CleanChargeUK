@@ -2,7 +2,6 @@ package com.codibly.cleanchargebackend.energy.api.controller;
 
 import com.codibly.cleanchargebackend.energy.application.EnergyMixService;
 import com.codibly.cleanchargebackend.energy.domain.*;
-import com.codibly.cleanchargebackend.shared.api.dto.FuelShareDto;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
