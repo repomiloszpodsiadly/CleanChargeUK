@@ -6,7 +6,6 @@ import com.codibly.cleanchargebackend.reservation.api.dto.ChargerCatalogResponse
 import com.codibly.cleanchargebackend.reservation.api.dto.ChargerDto;
 import com.codibly.cleanchargebackend.reservation.api.mapper.BookingApiMapper;
 import com.codibly.cleanchargebackend.reservation.application.ReservationService;
-import com.codibly.cleanchargebackend.reservation.infrastructure.persistence.ReservationEntity;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;

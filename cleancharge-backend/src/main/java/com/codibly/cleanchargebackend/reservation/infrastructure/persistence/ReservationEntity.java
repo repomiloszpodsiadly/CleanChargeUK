@@ -1,10 +1,7 @@
 package com.codibly.cleanchargebackend.reservation.infrastructure.persistence;
 
-import com.codibly.cleanchargebackend.reservation.domain.ReservationStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
@@ -34,33 +31,17 @@ public class ReservationEntity {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
-    @Column(name = "cancelled_at")
-    private Instant cancelledAt;
-
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 16)
-    private ReservationStatus status;
-
     protected ReservationEntity() {
     }
 
     public ReservationEntity(UUID id, String chargerId, UUID ownerId, Instant startAt, Instant endAt,
-                             Instant createdAt, Instant cancelledAt, ReservationStatus status) {
+                             Instant createdAt) {
         this.id = id;
         this.chargerId = chargerId;
         this.ownerId = ownerId;
         this.startAt = startAt;
         this.endAt = endAt;
         this.createdAt = createdAt;
-        this.cancelledAt = cancelledAt;
-        this.status = status;
-    }
-
-    public void cancel(Instant cancellationTime) {
-        if (status == ReservationStatus.CONFIRMED) {
-            status = ReservationStatus.CANCELLED;
-            cancelledAt = cancellationTime;
-        }
     }
 
     public UUID getId() {
@@ -87,11 +68,4 @@ public class ReservationEntity {
         return createdAt;
     }
 
-    public Instant getCancelledAt() {
-        return cancelledAt;
-    }
-
-    public ReservationStatus getStatus() {
-        return status;
-    }
 }

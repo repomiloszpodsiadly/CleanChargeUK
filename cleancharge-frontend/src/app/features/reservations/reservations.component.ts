@@ -17,33 +17,26 @@ import { SessionService, SessionState } from '../../core/services/session.servic
 import {
   LondonWallTimeCandidate,
   addCalendarDays,
-  formatLondonClock,
   formatLondonInstant,
   londonDateBounds,
   londonDateKey,
   londonDateTimeInputParts,
   londonWallTimeCandidates,
-  parseLondonInstant,
 } from '../../shared/london-time';
-import { DNO_REGION_BY_ID, displayNameForRegion } from '../explore/dno-region-catalog';
+import { displayNameForRegion } from '../explore/dno-region-catalog';
+import { createCalendarSlots, intervalState, reservationEndAt } from './reservation-calendar';
+import type { CalendarSlot, SlotState } from './reservation-calendar';
+import {
+  countUpcomingReservations,
+  findMatchingReservation,
+  hasOwnReservationInterval,
+  isReservationUpcoming,
+  mergeReservations,
+} from './reservation-history';
+import { parsePlannerHandoff } from './planner-handoff';
+import type { PlannerHandoff } from './planner-handoff';
 
 type ResourceState = 'idle' | 'loading' | 'ready' | 'error';
-type SlotState = 'free' | 'busy' | 'unknown';
-
-interface CalendarSlot {
-  instant: string;
-  label: string;
-  state: SlotState;
-  past: boolean;
-}
-
-interface PlannerHandoff {
-  regionId: number | null;
-  scopeLabel: string;
-  coverageStatus: 'COMPLETE' | 'PARTIAL' | 'UNAVAILABLE' | 'UNKNOWN';
-  freshness: 'FRESH' | 'STALE' | 'UNKNOWN';
-  valid: boolean;
-}
 
 @Component({
   selector: 'app-reservations',
@@ -142,14 +135,12 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   }
 
   get selectedEndAt(): string | null {
-    const start = this.selectedStartAt === null ? NaN : Date.parse(this.selectedStartAt);
-    if (!Number.isFinite(start) || !Number.isInteger(this.durationHours) || this.durationHours < 1 || this.durationHours > 6) return null;
-    return new Date(start + this.durationHours * 60 * 60 * 1000).toISOString();
+    return reservationEndAt(this.selectedStartAt, this.durationHours);
   }
 
   get candidateState(): SlotState {
     if (this.selectedStartAt === null || this.selectedEndAt === null || this.availability === null) return 'unknown';
-    return this.intervalState(this.selectedStartAt, this.selectedEndAt);
+    return intervalState(this.availability, this.selectedStartAt, this.selectedEndAt);
   }
 
   get canCreate(): boolean {
@@ -168,26 +159,11 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   }
 
   get calendarSlots(): readonly CalendarSlot[] {
-    const bounds = this.dateBounds;
-    if (bounds === null) return [];
-    const from = Date.parse(bounds.from);
-    const to = Date.parse(bounds.to);
-    const slots: CalendarSlot[] = [];
-    for (let start = from; start < to; start += 30 * 60 * 1000) {
-      const instant = new Date(start).toISOString();
-      const end = new Date(start + this.durationHours * 60 * 60 * 1000).toISOString();
-      slots.push({
-        instant,
-        label: formatLondonClock(instant),
-        state: this.intervalState(instant, end),
-        past: start < this.now,
-      });
-    }
-    return slots;
+    return createCalendarSlots(this.dateBounds, this.durationHours, this.availability, this.now);
   }
 
   get upcomingReservationCount(): number {
-    return this.historyItems.filter((reservation) => reservation.status === 'CONFIRMED' && Date.parse(reservation.endAt) > this.now).length;
+    return countUpcomingReservations(this.historyItems, this.now);
   }
 
   ngOnInit(): void {
@@ -518,9 +494,6 @@ export class ReservationsComponent implements OnInit, OnDestroy {
           this.deleteUncertain = true;
           this.deleteMessage = 'Deletion result unknown. Checking your history before offering another delete attempt.';
           this.loadHistory(true);
-        } else if (isHttpStatus(error, 404)) {
-          this.deleteMessage = 'This reservation is already absent. Refreshing your history.';
-          this.loadHistory(true);
         } else if (isHttpStatus(error, 401)) {
           this.deleteMessage = 'The booking session expired. The reservation was not deleted.';
         } else if (error instanceof MutationNotSentError) {
@@ -550,7 +523,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   }
 
   isUpcoming(reservation: Reservation): boolean {
-    return reservation.status === 'CONFIRMED' && Date.parse(reservation.endAt) > this.now;
+    return isReservationUpcoming(reservation, this.now);
   }
 
   private applyDeepLinkedCharger(): void {
@@ -612,61 +585,21 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   }
 
   private readPlannerHandoff(params: ParamMap): void {
-    this.plannerHandoffError = null;
+    const selection = parsePlannerHandoff(params, this.now);
+    this.plannerHandoffError = selection.error;
     this.noChargerInPlannerRegion = false;
-    const regionValue = params.get('regionId');
-    const numericRegion = regionValue === null ? null : Number(regionValue);
-    const regionValid = regionValue === null
-      || (Number.isInteger(numericRegion) && numericRegion !== null && DNO_REGION_BY_ID.has(numericRegion));
-    const regionId = regionValid ? numericRegion : null;
-    const coverageValue = params.get('coverageStatus');
-    const coverageStatus: PlannerHandoff['coverageStatus'] = coverageValue === 'COMPLETE' || coverageValue === 'PARTIAL' || coverageValue === 'UNAVAILABLE'
-      ? coverageValue : 'UNKNOWN';
-    const freshnessValue = params.get('freshness');
-    const freshness: PlannerHandoff['freshness'] = freshnessValue === 'FRESH' || freshnessValue === 'STALE'
-      ? freshnessValue : 'UNKNOWN';
-    const rawStartAt = params.get('startAt');
-    const parsedStart = parseLondonInstant(rawStartAt);
-    const durationValue = params.get('durationHours');
-    const durationValid = durationValue !== null && /^[1-6]$/.test(durationValue);
-    const durationHours = durationValid ? Number(durationValue) : null;
-    if (durationHours !== null) this.durationHours = durationHours;
-
-    if (params.get('windowStatus') !== 'AVAILABLE') {
-      this.plannerHandoffError = 'The linked planner result is not a current available window. Choose a time manually.';
-    } else if (!regionValid) {
-      this.plannerHandoffError = 'The planner region in this link is invalid. Choose a charger and time manually.';
-    } else if (!durationValid) {
-      this.plannerHandoffError = 'The linked planner duration is invalid. Choose a duration from 1 to 6 hours.';
-    } else if (coverageStatus === 'UNAVAILABLE') {
-      this.plannerHandoffError = 'The planner had no usable forecast coverage. Choose a time manually.';
-    } else if (parsedStart === null) {
-      this.plannerHandoffError = 'The linked planner start time is invalid. Choose a time manually.';
-    } else if (parsedStart <= this.now) {
-      this.plannerHandoffError = 'The linked planner window has passed. Choose a new future time; it was not shifted automatically.';
-    }
-
-    const valid = this.plannerHandoffError === null;
-    this.plannerHandoff = {
-      regionId,
-      scopeLabel: regionId === null ? 'Great Britain national' : displayNameForRegion(regionId),
-      coverageStatus,
-      freshness,
-      valid,
-    };
+    if (selection.durationHours !== null) this.durationHours = selection.durationHours;
+    this.plannerHandoff = selection.handoff;
     this.selectedStartAt = null;
     this.startTimeInput = '';
     this.selectedOffsetLabel = '';
     this.ambiguousCandidates = [];
     this.startError = null;
-    if (valid && parsedStart !== null) {
-      const parts = londonDateTimeInputParts(new Date(parsedStart).toISOString());
-      if (parts !== null) {
-        this.selectedDate = parts.date;
-        this.startTimeInput = parts.time;
-        this.selectedStartAt = new Date(parsedStart).toISOString();
-        this.selectedOffsetLabel = parts.offsetLabel;
-      }
+    if (selection.dateTimeParts !== null) {
+      this.selectedDate = selection.dateTimeParts.date;
+      this.startTimeInput = selection.dateTimeParts.time;
+      this.selectedStartAt = selection.selectedStartAt;
+      this.selectedOffsetLabel = selection.dateTimeParts.offsetLabel;
     }
     this.availability = null;
     this.activeAvailabilityKey = '';
@@ -763,18 +696,7 @@ export class ReservationsComponent implements OnInit, OnDestroy {
 
   private slotStateForCandidate(startAt: string): SlotState {
     const endAt = new Date(Date.parse(startAt) + this.durationHours * 60 * 60 * 1000).toISOString();
-    return this.intervalState(startAt, endAt);
-  }
-
-  private intervalState(startAt: string, endAt: string): SlotState {
-    const availability = this.availability;
-    if (!availability) return 'unknown';
-    const start = Date.parse(startAt);
-    const end = Date.parse(endAt);
-    if (start < Date.parse(availability.from) || end > Date.parse(availability.to)) return 'unknown';
-    return availability.busy.some((busy) => Date.parse(busy.startAt) < end && Date.parse(busy.endAt) > start)
-      ? 'busy'
-      : 'free';
+    return intervalState(this.availability, startAt, endAt);
   }
 
   private loadHistory(reset: boolean): void {
@@ -804,27 +726,29 @@ export class ReservationsComponent implements OnInit, OnDestroy {
         this.historyTotalPages = response.totalPages;
         this.historyTotal = response.totalElements;
         for (const reservation of response.items) this.localMutationRecords.delete(reservation.id);
-        this.authoritativeHistory = this.mergeReservations(this.authoritativeHistory, response.items);
+        this.authoritativeHistory = mergeReservations(this.authoritativeHistory, response.items);
         this.rebuildVisibleHistory();
         this.historyState = 'ready';
         this.historyLoadedOnce = true;
         this.savedButHistoryStale = false;
         this.reconcileUncertainMutationsFromLoadedPage();
-        const sameOwnerUncertainty = (this.uncertainCreate !== null
-          && this.uncertainCreateOwnerGeneration === this.ownerGeneration)
-          || (this.uncertainDeleteId !== null && this.uncertainDeleteOwnerGeneration === this.ownerGeneration);
-        if (sameOwnerUncertainty && (this.uncertainCreate !== null || this.uncertainDeleteId !== null)) {
+        const reconcileCreate = this.uncertainCreate !== null
+          && this.uncertainCreateOwnerGeneration === this.ownerGeneration;
+        const reconcileDelete = this.uncertainDeleteId !== null
+          && this.uncertainDeleteOwnerGeneration === this.ownerGeneration;
+        if (reconcileCreate || reconcileDelete) {
           if (response.page + 1 < response.totalPages && response.page < 9) {
             this.loadHistory(false);
             return;
           }
-          if (this.uncertainCreate && !this.findMatchingCreate(this.uncertainCreate, this.authoritativeHistory)) {
+          if (reconcileCreate && this.uncertainCreate
+              && !findMatchingReservation(this.uncertainCreate, this.authoritativeHistory)) {
             this.createMessage = response.page + 1 < response.totalPages
               ? `No match was found in the first ${response.page + 1} history pages. More history remains; the booking result is still unknown.`
               : `No matching booking was found in ${response.page + 1} history page(s). Absence does not prove the write failed; the result remains unknown.`;
             this.createMessageKind = 'warning';
           }
-          if (this.uncertainDeleteId) {
+          if (reconcileDelete && this.uncertainDeleteId) {
             const stillPresent = this.authoritativeHistory.some((item) => item.id === this.uncertainDeleteId);
             const moreHistory = response.page + 1 < response.totalPages;
             if (stillPresent) {
@@ -834,13 +758,8 @@ export class ReservationsComponent implements OnInit, OnDestroy {
               this.deleteMessage = `The reservation is not in the first ${response.page + 1} history pages. More history remains; its deletion is still unconfirmed.`;
               this.deleteUncertain = true;
             } else {
-              const deletedChargerId = this.uncertainDeleteChargerId;
-              this.uncertainDeleteId = null;
-              this.uncertainDeleteOwnerGeneration = null;
-              this.uncertainDeleteChargerId = null;
-              this.deleteUncertain = false;
-              this.deleteMessage = 'Reservation deletion confirmed.';
-              if (deletedChargerId === this.selectedChargerId) this.retryAvailability();
+              this.deleteMessage = 'The reservation was not found in the pages checked. Its deletion result remains unknown; review your history before retrying.';
+              this.deleteUncertain = true;
             }
           }
         }
@@ -851,7 +770,12 @@ export class ReservationsComponent implements OnInit, OnDestroy {
             || ownerGeneration !== this.ownerGeneration || historyCycleId !== this.historyCycleId) return;
         this.historyState = 'error';
         this.historyError = this.problemMessage(error, 'My Reservations could not be loaded. Retry the read when ready.');
-        if ([...this.localMutationRecords.values()].some((reservation) => reservation.status === 'CONFIRMED')) {
+        if (this.uncertainDeleteId !== null
+            && this.uncertainDeleteOwnerGeneration === this.ownerGeneration) {
+          this.deleteUncertain = true;
+          this.deleteMessage = 'Reservation history could not be checked. The deletion result remains unknown; review your history before retrying.';
+        }
+        if (this.localMutationRecords.size > 0) {
           this.savedButHistoryStale = true;
           this.createMessage = 'The reservation was saved, but My Reservations did not refresh. Retry the history read.';
           this.createMessageKind = 'warning';
@@ -865,16 +789,13 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   private reconcileUncertainMutationsFromLoadedPage(): void {
     const request = this.uncertainCreate;
     if (request && this.uncertainCreateOwnerGeneration === this.ownerGeneration) {
-      const match = this.findMatchingCreate(request, this.authoritativeHistory);
-      if (match?.status === 'CONFIRMED') {
+      const match = findMatchingReservation(request, this.authoritativeHistory);
+      if (match) {
         this.uncertainCreate = null;
         this.uncertainCreateOwnerGeneration = null;
         this.createMessage = 'A matching reservation is confirmed in your history. It may have existed before this attempt.';
         this.createMessageKind = 'success';
         if (request.chargerId === this.selectedChargerId) this.retryAvailability();
-      } else if (match?.status === 'CANCELLED') {
-        this.createMessage = 'A matching reservation is no longer active, so there is no active booking to confirm. The original request outcome remains unknown.';
-        this.createMessageKind = 'warning';
       }
     }
     if (this.uncertainDeleteId && this.uncertainDeleteOwnerGeneration === this.ownerGeneration) {
@@ -933,15 +854,6 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   private rememberConfirmedReservation(reservation: Reservation): void {
     this.localMutationRecords.set(reservation.id, reservation);
     this.rebuildVisibleHistory();
-  }
-
-  private findMatchingCreate(request: CreateReservationRequest, records: readonly Reservation[]): Reservation | undefined {
-    const startAt = Date.parse(request.startAt);
-    const endAt = startAt + request.durationHours * 60 * 60 * 1000;
-    const matching = records.filter((item) => item.chargerId === request.chargerId
-      && Date.parse(item.startAt) === startAt && Date.parse(item.endAt) === endAt);
-    return matching.find((item) => item.status === 'CONFIRMED')
-      ?? matching.find((item) => item.status === 'CANCELLED');
   }
 
   private invalidateHistoryReadsForMutation(): void {
@@ -1004,19 +916,12 @@ export class ReservationsComponent implements OnInit, OnDestroy {
   }
 
   private rebuildVisibleHistory(): void {
-    this.historyItems = this.mergeReservations(this.authoritativeHistory, [...this.localMutationRecords.values()]);
-  }
-
-  private mergeReservations(existing: readonly Reservation[], incoming: readonly Reservation[]): Reservation[] {
-    const byId = new Map(existing.map((reservation) => [reservation.id, reservation]));
-    for (const reservation of incoming) byId.set(reservation.id, reservation);
-    return [...byId.values()].sort((left, right) => Date.parse(left.startAt) - Date.parse(right.startAt) || left.id.localeCompare(right.id));
+    this.historyItems = mergeReservations(this.authoritativeHistory, [...this.localMutationRecords.values()]);
   }
 
   private isOwnInterval(startAt: string, endAt: string): boolean {
-    return this.historyState === 'ready' && this.historyItems.some((reservation) => reservation.status === 'CONFIRMED'
-      && reservation.chargerId === this.selectedChargerId
-      && Date.parse(reservation.startAt) === Date.parse(startAt) && Date.parse(reservation.endAt) === Date.parse(endAt));
+    return this.historyState === 'ready'
+      && hasOwnReservationInterval(this.historyItems, this.selectedChargerId, startAt, endAt);
   }
 
   private problemMessage(error: unknown, fallback: string): string {

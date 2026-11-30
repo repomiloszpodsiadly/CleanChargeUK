@@ -72,7 +72,7 @@ jobs:
       - name: Test Pages API proxy
         run: npm run test:proxy
 
-  compose-smoke:
+  compose-verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -82,5 +82,5 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: cleancharge-frontend/.nvmrc
-      - name: Build and smoke test isolated Compose stack
-        run: node scripts/ci/compose-smoke.mjs
+      - name: Build and verify isolated Compose stack
+        run: node scripts/ci/compose-verify.mjs

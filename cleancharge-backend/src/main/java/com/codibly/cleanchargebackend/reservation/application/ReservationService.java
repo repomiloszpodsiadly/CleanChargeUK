@@ -4,7 +4,6 @@ import com.codibly.cleanchargebackend.identity.application.DemoUserPrincipal;
 import com.codibly.cleanchargebackend.reservation.domain.InvalidReservationRequestException;
 import com.codibly.cleanchargebackend.reservation.domain.ReservationRules;
 import com.codibly.cleanchargebackend.reservation.infrastructure.persistence.ReservationEntity;
-import com.codibly.cleanchargebackend.reservation.domain.ReservationStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -75,17 +74,6 @@ public class ReservationService {
         }
     }
 
-    public ReservationEntity cancel(DemoUserPrincipal owner, UUID reservationId) {
-        try {
-            return transactionService.cancel(owner, reservationId);
-        } catch (RuntimeException failure) {
-            if (isDatabaseUnavailable(failure)) {
-                throw new ReservationUnavailableException(failure);
-            }
-            throw failure;
-        }
-    }
-
     public void delete(DemoUserPrincipal owner, UUID reservationId) {
         try {
             transactionService.delete(owner, reservationId);
@@ -106,11 +94,10 @@ public class ReservationService {
     ) {
         validatePage(page, size);
         validateOptionalRange(from, to);
-        ReservationStatus status = from == null ? null : ReservationStatus.CONFIRMED;
         Pageable pageable = PageRequest.of(page, size, Sort.by(
                 Sort.Order.asc("startAt"), Sort.Order.asc("id")));
         try {
-            return transactionService.findOwnerReservations(owner, from, to, status, pageable);
+            return transactionService.findOwnerReservations(owner, from, to, pageable);
         } catch (RuntimeException failure) {
             if (isDatabaseUnavailable(failure)) {
                 throw new ReservationUnavailableException(failure);

@@ -7,8 +7,6 @@ import com.codibly.cleanchargebackend.identity.application.SessionRequiredExcept
 import com.codibly.cleanchargebackend.identity.infrastructure.persistence.DemoUserRepository;
 import com.codibly.cleanchargebackend.reservation.domain.InvalidReservationRequestException;
 import com.codibly.cleanchargebackend.reservation.domain.ReservationInterval;
-import com.codibly.cleanchargebackend.reservation.domain.ReservationRules;
-import com.codibly.cleanchargebackend.reservation.domain.ReservationStatus;
 import com.codibly.cleanchargebackend.reservation.infrastructure.persistence.ReservationEntity;
 import com.codibly.cleanchargebackend.reservation.infrastructure.persistence.ReservationRepository;
 import org.springframework.data.domain.Page;
@@ -56,8 +54,7 @@ public class ReservationTransactionService {
         ChargerEntity charger = chargerRepository.findByIdAndActiveTrue(command.chargerId())
                 .orElseThrow(ReservationNotFoundException::new);
         Instant countAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        long activeReservations = reservationRepository.countByOwnerIdAndStatusAndEndAtAfter(
-                owner.userId(), ReservationStatus.CONFIRMED, countAt);
+        long activeReservations = reservationRepository.countByOwnerIdAndEndAtAfter(owner.userId(), countAt);
         if (activeReservations >= MAX_ACTIVE_RESERVATIONS_PER_OWNER) {
             throw new ReservationLimitExceededException();
         }
@@ -68,18 +65,8 @@ public class ReservationTransactionService {
         }
         Instant createdAt = insertedAt.truncatedTo(ChronoUnit.MICROS);
         ReservationEntity reservation = new ReservationEntity(
-                UUID.randomUUID(), charger.getId(), owner.userId(), interval.startAt(), interval.endAt(), createdAt,
-                null, ReservationStatus.CONFIRMED);
+                UUID.randomUUID(), charger.getId(), owner.userId(), interval.startAt(), interval.endAt(), createdAt);
         return reservationRepository.saveAndFlush(reservation);
-    }
-
-    @Transactional
-    public ReservationEntity cancel(DemoUserPrincipal owner, UUID reservationId) {
-        lockOwner(owner.userId());
-        ReservationEntity reservation = reservationRepository.findByIdAndOwnerIdForUpdate(reservationId, owner.userId())
-                .orElseThrow(ReservationNotFoundException::new);
-        reservation.cancel(clock.instant().truncatedTo(ChronoUnit.MICROS));
-        return reservation;
     }
 
     @Transactional
@@ -94,20 +81,18 @@ public class ReservationTransactionService {
             DemoUserPrincipal owner,
             Instant from,
             Instant to,
-            ReservationStatus status,
             Pageable pageable
     ) {
         if (from == null) {
             return reservationRepository.findByOwnerId(owner.userId(), pageable);
         }
-        return reservationRepository.findOwnerReservations(owner.userId(), from, to, status, pageable);
+        return reservationRepository.findOwnerReservations(owner.userId(), from, to, pageable);
     }
 
     @Transactional(readOnly = true)
     public List<ReservationEntity> findAvailabilityReservations(String chargerId, Instant from, Instant to) {
         chargerRepository.findByIdAndActiveTrue(chargerId).orElseThrow(ReservationNotFoundException::new);
-        return reservationRepository.findOverlappingReservations(
-                chargerId, ReservationStatus.CONFIRMED, from, to);
+        return reservationRepository.findOverlappingReservations(chargerId, from, to);
     }
 
     private void lockOwner(UUID ownerId) {

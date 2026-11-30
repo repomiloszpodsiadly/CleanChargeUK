@@ -33,16 +33,14 @@ describe('ReservationsComponent', () => {
   const confirmed: Reservation = {
     id: 'reservation-2030-1', chargerId: london.id, chargerName: london.name,
     startAt: '2030-01-01T14:15:00Z', endAt: '2030-01-01T16:15:00Z', durationHours: 2,
-    status: 'CONFIRMED', createdAt: '2030-01-01T10:00:00Z', cancelledAt: null,
+    createdAt: '2030-01-01T10:00:00Z',
   };
-  const matchingReservation = (id: string, status: Reservation['status'] = 'CONFIRMED'): Reservation => ({
+  const matchingReservation = (id: string): Reservation => ({
     ...confirmed,
     id,
     startAt: '2030-01-01T14:15:00Z',
     endAt: '2030-01-01T15:15:00Z',
     durationHours: 1,
-    status,
-    cancelledAt: status === 'CANCELLED' ? '2030-01-01T11:00:00Z' : null,
   });
   const deletionTarget = (id: string, startAt: string): Reservation => ({
     ...confirmed,
@@ -51,7 +49,12 @@ describe('ReservationsComponent', () => {
     endAt: new Date(Date.parse(startAt) + 2 * 60 * 60 * 1000).toISOString(),
   });
 
-  const page = (items: Reservation[] = []): ReservationPage => ({ items, page: 0, size: 50, totalElements: items.length, totalPages: items.length > 0 ? 1 : 0 });
+  const page = (
+    items: Reservation[] = [],
+    pageNumber = 0,
+    totalPages = items.length > 0 ? 1 : 0,
+    totalElements = items.length,
+  ): ReservationPage => ({ items, page: pageNumber, size: 50, totalElements, totalPages });
   const availability = (chargerId: string, from: string, to: string, busy: ChargerAvailability['busy'] = []): ChargerAvailability => ({
     chargerId, from, to, busy, asOf: '2030-01-01T10:00:00Z',
   });
@@ -281,17 +284,6 @@ describe('ReservationsComponent', () => {
     expect(reservationApi.createReservation).toHaveBeenCalledTimes(2);
   });
 
-  it('T08 lets a fresh server cancellation override a confirmed local mutation', () => {
-    const created = { ...confirmed, durationHours: 1, endAt: '2030-01-01T15:15:00Z' };
-    const cancelled = { ...created, status: 'CANCELLED' as const, cancelledAt: '2030-01-01T11:00:00Z' };
-    reservationApi.createReservation.mockReturnValue(of(created));
-    reservationApi.getMyReservations.mockReturnValueOnce(of(page([cancelled])));
-    const component = fixture.componentInstance;
-    component.onStartTimeInput(eventWithValue('14:15'));
-    component.createReservation();
-    expect(component.historyItems).toEqual([cancelled]);
-  });
-
   it('ignores a history read that began before a newer deletion mutation', () => {
     const staleRead = new Subject<ReservationPage>();
     reservationApi.getMyReservations.mockImplementationOnce(() => staleRead.asObservable())
@@ -307,9 +299,9 @@ describe('ReservationsComponent', () => {
 
   it('T19 finds a confirmed uncertain-create match on a later fresh history page', () => {
     const matching = matchingReservation('confirmed-later-page-match');
-    const cancelled = matchingReservation('cancelled-first-page-match', 'CANCELLED');
+    const unrelated = { ...matchingReservation('unrelated-first-page'), chargerId: edinburgh.id };
     reservationApi.createReservation.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 502, statusText: 'Bad Gateway' })));
-    reservationApi.getMyReservations.mockReturnValueOnce(of({ items: [cancelled], page: 0, size: 50, totalElements: 2, totalPages: 2 }))
+    reservationApi.getMyReservations.mockReturnValueOnce(of({ items: [unrelated], page: 0, size: 50, totalElements: 2, totalPages: 2 }))
       .mockReturnValueOnce(of({ items: [matching], page: 1, size: 50, totalElements: 2, totalPages: 2 }));
     const component = fixture.componentInstance;
     component.onStartTimeInput(eventWithValue('14:15'));
@@ -353,8 +345,7 @@ describe('ReservationsComponent', () => {
   });
 
   it('keeps an unknown deletion unresolved while the reservation remains in owner history', () => {
-    const cancelled = { ...confirmed, status: 'CANCELLED' as const, cancelledAt: '2030-01-01T11:00:00Z' };
-    reservationApi.getMyReservations.mockReturnValueOnce(of(page([cancelled])));
+    reservationApi.getMyReservations.mockReturnValueOnce(of(page([confirmed])));
     reservationApi.deleteReservation.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 504, statusText: 'Gateway Timeout' })));
     const component = fixture.componentInstance;
     component.historyItems = [confirmed];
@@ -578,17 +569,17 @@ describe('ReservationsComponent', () => {
   });
 
     it('T11 does not resolve an uncertain deletion from a still listed record in stale history', () => {
-    const staleCancelled = { ...confirmed, status: 'CANCELLED' as const, cancelledAt: '2030-01-01T11:00:00Z' };
+    const staleReservation = { ...confirmed };
     reservationApi.deleteReservation.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 504 })));
-    reservationApi.getMyReservations.mockReturnValueOnce(of(page([staleCancelled])));
+    reservationApi.getMyReservations.mockReturnValueOnce(of(page([staleReservation])));
     const component = fixture.componentInstance;
-    component.historyItems = [staleCancelled];
+    component.historyItems = [staleReservation];
     component.askToDelete(confirmed);
     component.deleteReservation();
 
     expect(component.uncertainDeleteId).toBe(confirmed.id);
     expect(component.deleteUncertain).toBe(true);
-    expect(component.historyItems).toEqual([staleCancelled]);
+    expect(component.historyItems).toEqual([staleReservation]);
   });
 
   it('T12 rejects an older history response after a newer refresh cycle succeeds', () => {
@@ -678,7 +669,7 @@ describe('ReservationsComponent', () => {
     expect(reservationApi.deleteReservation).toHaveBeenCalledTimes(1);
   });
 
-  it('T15 allows the next deletion after fresh owner history confirms deletion A', () => {
+  it('T15 does not confirm deletion from absence in a complete-looking history page', () => {
     const reservationA = deletionTarget('reservation-a', '2030-01-01T12:00:00Z');
     const reservationB = deletionTarget('reservation-b', '2030-01-01T18:00:00Z');
     reservationApi.deleteReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 504 })))
@@ -689,44 +680,122 @@ describe('ReservationsComponent', () => {
     const availabilityCallsBefore = reservationApi.getAvailability.mock.calls.length;
     component.askToDelete(reservationA);
     component.deleteReservation();
-    expect(component.uncertainDeleteId).toBeNull();
-    expect(reservationApi.getAvailability).toHaveBeenCalledTimes(availabilityCallsBefore + 1);
+    expect(component.uncertainDeleteId).toBe(reservationA.id);
+    expect(component.deleteUncertain).toBe(true);
+    expect(component.deleteMessage).toContain('result remains unknown');
+    expect(reservationApi.getAvailability).toHaveBeenCalledTimes(availabilityCallsBefore);
+  });
 
-    component.askToDelete(reservationB);
+  it('keeps deletion uncertain when the target is absent from partial multi-page history', () => {
+    const reservationA = deletionTarget('reservation-a', '2030-01-01T12:00:00Z');
+    const reservationB = deletionTarget('reservation-b', '2030-01-01T18:00:00Z');
+    reservationApi.deleteReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 504 })));
+    reservationApi.getMyReservations.mockReturnValueOnce(of(page([reservationB], 0, 2, 51)))
+      .mockReturnValueOnce(of(page([], 1, 2, 51)));
+    const component = fixture.componentInstance;
+    component.historyItems = [reservationA, reservationB];
+    component.askToDelete(reservationA);
     component.deleteReservation();
 
-    expect(reservationApi.deleteReservation).toHaveBeenCalledTimes(2);
-    expect(reservationApi.deleteReservation).toHaveBeenLastCalledWith(reservationB.id);
-    expect(component.uncertainDeleteId).toBeNull();
+    expect(component.uncertainDeleteId).toBe(reservationA.id);
+    expect(component.deleteUncertain).toBe(true);
+    expect(component.deleteMessage).toContain('remains unknown');
+    expect(reservationApi.getMyReservations).toHaveBeenCalledTimes(3);
   });
 
-  it.each([
-    ['cancelled first', (cancelled: Reservation, active: Reservation) => [cancelled, active]],
-    ['confirmed first', (cancelled: Reservation, active: Reservation) => [active, cancelled]],
-  ] as const)('T16/T17 prefers the confirmed match regardless of ordering (%s)', (_label, order) => {
-    const cancelled = matchingReservation('older-cancelled-match', 'CANCELLED');
-    const active = matchingReservation('active-confirmed-match');
-    reservationApi.createReservation.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 503 })));
-    reservationApi.getMyReservations.mockReturnValueOnce(of(page(order(cancelled, active))));
+  it('keeps deletion uncertain when pagination totals change during the bounded history scan', () => {
+    const reservationA = deletionTarget('reservation-a', '2030-01-01T12:00:00Z');
+    reservationApi.deleteReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 504 })));
+    reservationApi.getMyReservations.mockReturnValueOnce(of(page([], 0, 3, 101)))
+      .mockReturnValueOnce(of(page([], 1, 1, 1)));
+    const component = fixture.componentInstance;
+    component.historyItems = [reservationA];
+    component.askToDelete(reservationA);
+    component.deleteReservation();
+
+    expect(component.uncertainDeleteId).toBe(reservationA.id);
+    expect(component.deleteUncertain).toBe(true);
+    expect(component.deleteMessage).toContain('remains unknown');
+  });
+
+  it('preserves deletion uncertainty when history reconciliation fails', () => {
+    const reservationA = deletionTarget('reservation-a', '2030-01-01T12:00:00Z');
+    reservationApi.deleteReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 504 })));
+    reservationApi.getMyReservations.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 503 })));
+    const component = fixture.componentInstance;
+    component.historyItems = [reservationA];
+    component.askToDelete(reservationA);
+    component.deleteReservation();
+
+    expect(component.uncertainDeleteId).toBe(reservationA.id);
+    expect(component.deleteUncertain).toBe(true);
+    expect(component.deleteMessage).toContain('history could not be checked');
+    expect(component.historyState).toBe('error');
+  });
+
+  it('keeps deletion uncertain after exhausting the existing ten-page scan bound', () => {
+    const reservationA = deletionTarget('reservation-a', '2030-01-01T12:00:00Z');
+    reservationApi.deleteReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 504 })));
+    for (let pageNumber = 0; pageNumber < 10; pageNumber++) {
+      reservationApi.getMyReservations.mockReturnValueOnce(of(page([], pageNumber, 11, 501)));
+    }
+    const component = fixture.componentInstance;
+    component.historyItems = [reservationA];
+    const historyCallsBefore = reservationApi.getMyReservations.mock.calls.length;
+    component.askToDelete(reservationA);
+    component.deleteReservation();
+
+    expect(reservationApi.getMyReservations).toHaveBeenCalledTimes(historyCallsBefore + 10);
+    expect(reservationApi.getMyReservations).toHaveBeenLastCalledWith(9, 50);
+    expect(component.uncertainDeleteId).toBe(reservationA.id);
+    expect(component.deleteUncertain).toBe(true);
+  });
+
+  it('does not resolve an old-owner DELETE from the replacement owner uncertain CREATE history', () => {
+    const ownerAReservation = deletionTarget('owner-a-delete', '2030-01-01T12:00:00Z');
+    const ownerBHistory = new Subject<ReservationPage>();
+    reservationApi.deleteReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 504 })));
+    reservationApi.getMyReservations.mockReturnValueOnce(of(page([ownerAReservation])))
+      .mockReturnValue(ownerBHistory.asObservable());
+    const component = fixture.componentInstance;
+    component.historyItems = [ownerAReservation];
+    component.askToDelete(ownerAReservation);
+    component.deleteReservation();
+    expect(component.uncertainDeleteId).toBe(ownerAReservation.id);
+
+    sessionState.next('expired');
+    sessionState.next('loading');
+    sessionState.next('ready');
+    reservationApi.createReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 503 })));
+    component.onStartTimeInput(eventWithValue('14:15'));
+    component.createReservation();
+    ownerBHistory.next(page());
+
+    expect(component.uncertainDeleteId).toBe(ownerAReservation.id);
+    expect(component.uncertainDeleteNeedsAcknowledgement).toBe(true);
+    expect(component.historyItems).toEqual([]);
+  });
+
+  it('does not reconcile an old-owner CREATE using current-owner uncertain DELETE history', () => {
+    const ownerBReservation = deletionTarget('owner-b-delete', '2030-01-01T18:00:00Z');
+    reservationApi.createReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 503 })));
     const component = fixture.componentInstance;
     component.onStartTimeInput(eventWithValue('14:15'));
     component.createReservation();
+    expect(component.uncertainCreate).not.toBeNull();
 
-    expect(component.uncertainCreate).toBeNull();
-    expect(component.createMessage).toContain('matching reservation is confirmed');
-    expect(component.createMessage).toContain('may have existed before this attempt');
-  });
-
-  it('T18 keeps uncertainty when the only exact create match is cancelled', () => {
-    const cancelled = matchingReservation('cancelled-only-match', 'CANCELLED');
-    reservationApi.createReservation.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 503 })));
-    reservationApi.getMyReservations.mockReturnValueOnce(of(page([cancelled])));
-    const component = fixture.componentInstance;
-    component.onStartTimeInput(eventWithValue('14:15'));
-    component.createReservation();
+    sessionState.next('expired');
+    sessionState.next('loading');
+    sessionState.next('ready');
+    expect(component.createMessage).toContain('earlier session');
+    component.historyItems = [ownerBReservation];
+    reservationApi.deleteReservation.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 504 })));
+    component.askToDelete(ownerBReservation);
+    component.deleteReservation();
 
     expect(component.uncertainCreate).not.toBeNull();
-    expect(component.createMessage).toContain('original request outcome remains unknown');
+    expect(component.uncertainCreateNeedsAcknowledgement).toBe(true);
+    expect(component.createMessage).toContain('earlier session');
   });
 
   it('validates deep links against the active backend catalogue and does not choose a different charger', () => {

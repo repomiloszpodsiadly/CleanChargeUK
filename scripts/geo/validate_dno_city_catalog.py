@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 GEOMETRY_PATH = ROOT / "cleancharge-frontend/public/maps/dno-regions.geojson"
 CATALOG_PATH = ROOT / "cleancharge-frontend/src/app/features/explore/dno-city-catalog.json"
-CHARGER_SEED_PATH = ROOT / "cleancharge-backend/src/main/resources/db/migration/V3__seed_demo_chargers.sql"
+CHARGER_SEED_PATH = ROOT / "cleancharge-backend/src/main/resources/db/migration/V1__initialize_cleancharge_database.sql"
 EXPECTED_IDS = set(range(1, 15))
 KNOWN_IDS = {"Liverpool": 6, "York": 4, "Coventry": 9, "Oxford": 12}
 BELFAST = (-5.9301, 54.5973)

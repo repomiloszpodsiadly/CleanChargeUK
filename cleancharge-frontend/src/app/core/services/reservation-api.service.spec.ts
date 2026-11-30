@@ -14,7 +14,7 @@ describe('ReservationApiService', () => {
   const reservation: Reservation = {
     id: 'reservation-1', chargerId: 'demo-london-01', chargerName: 'Demo London',
     startAt: '2030-01-01T14:15:00Z', endAt: '2030-01-01T16:15:00Z', durationHours: 2,
-    status: 'CONFIRMED', createdAt: '2030-01-01T10:00:00Z', cancelledAt: null,
+    createdAt: '2030-01-01T10:00:00Z',
   };
 
   beforeEach(() => {
@@ -47,7 +47,7 @@ describe('ReservationApiService', () => {
     expect((await response).items).toEqual([reservation]);
   });
 
-  it('sends one explicit create and one cancel mutation without replaying writes', async () => {
+  it('sends one explicit create mutation without replaying writes', async () => {
     const create = firstValueFrom(service.createReservation({
       chargerId: reservation.chargerId, startAt: reservation.startAt, durationHours: reservation.durationHours,
     }));
@@ -57,12 +57,52 @@ describe('ReservationApiService', () => {
     createRequest.flush(reservation, { status: 201, statusText: 'Created' });
     expect(await create).toEqual(reservation);
 
-    const cancel = firstValueFrom(service.cancelReservation(reservation.id));
-    const cancelRequest = http.expectOne(`/api/v1/reservations/${reservation.id}/cancel`);
-    expect(cancelRequest.request.method).toBe('POST');
-    cancelRequest.flush({ ...reservation, status: 'CANCELLED', cancelledAt: '2030-01-01T11:00:00Z' });
-    expect((await cancel).status).toBe('CANCELLED');
-    expect(session.ensureSession).toHaveBeenCalledTimes(2);
+    expect(session.ensureSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts only an empty 204 response for DELETE', async () => {
+    const deleted = firstValueFrom(service.deleteReservation(reservation.id));
+    const request = http.expectOne(`/api/v1/reservations/${reservation.id}`);
+    expect(request.request.method).toBe('DELETE');
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    expect(await deleted).toBeUndefined();
+
+    for (const status of [200, 201, 202]) {
+      const failed = firstValueFrom(service.deleteReservation(reservation.id))
+        .catch((error: unknown) => error);
+      const unexpected = http.expectOne(`/api/v1/reservations/${reservation.id}`);
+      unexpected.flush({}, { status, statusText: 'Unexpected success' });
+      expect(isUncertainMutationOutcome(await failed)).toBe(true);
+      http.expectNone(`/api/v1/reservations/${reservation.id}`);
+    }
+  });
+
+  it('treats DELETE network, timeout and server failures as uncertain without replay', async () => {
+    const networkFailure = firstValueFrom(service.deleteReservation(reservation.id))
+      .catch((error: unknown) => error);
+    http.expectOne(`/api/v1/reservations/${reservation.id}`)
+      .error(new ProgressEvent('error'));
+    expect(isUncertainMutationOutcome(await networkFailure)).toBe(true);
+    http.expectNone(`/api/v1/reservations/${reservation.id}`);
+
+    vi.useFakeTimers();
+    try {
+      const timedOut = firstValueFrom(service.deleteReservation(reservation.id))
+        .catch((error: unknown) => error);
+      http.expectOne(`/api/v1/reservations/${reservation.id}`);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(isUncertainMutationOutcome(await timedOut)).toBe(true);
+      http.expectNone(`/api/v1/reservations/${reservation.id}`);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const serverFailure = firstValueFrom(service.deleteReservation(reservation.id))
+      .catch((error: unknown) => error);
+    http.expectOne(`/api/v1/reservations/${reservation.id}`)
+      .flush({ status: 503 }, { status: 503, statusText: 'Unavailable' });
+    expect(isUncertainMutationOutcome(await serverFailure)).toBe(true);
+    http.expectNone(`/api/v1/reservations/${reservation.id}`);
   });
 
   it('marks a 401 identity expiry and exposes timeout/network outcomes as uncertain', async () => {
@@ -191,20 +231,17 @@ describe('ReservationApiService with the actual SessionService', () => {
     http.expectNone('/api/v1/reservations');
   });
 
-  it('T04 ignores a delayed cancellation 401 from generation A after generation B is ready', async () => {
-    const generationA = await establishSession();
-    const delayed = firstValueFrom(service.cancelReservation('reservation-old-owner'))
+  it('T04 expires the active session when DELETE receives 401', async () => {
+    const generation = await establishSession();
+    const failed = firstValueFrom(service.deleteReservation('reservation-delete-401'))
       .catch((error: unknown) => error);
-    const delayedRequest = http.expectOne('/api/v1/reservations/reservation-old-owner/cancel');
-    expect(delayedRequest.request.method).toBe('POST');
-    const generationB = await expireAndReplace(generationA);
+    const request = http.expectOne('/api/v1/reservations/reservation-delete-401');
+    expect(request.request.method).toBe('DELETE');
+    request.flush(null, { status: 401, statusText: 'Unauthorized' });
 
-    delayedRequest.flush({}, { status: 401, statusText: 'Unauthorized' });
-
-    expect(await delayed).toMatchObject({ status: 401 });
-    expect(session.state).toBe('ready');
-    expect(session.generation).toBe(generationB);
-    http.expectNone('/api/v1/reservations/reservation-old-owner/cancel');
+    expect(await failed).toMatchObject({ status: 401 });
+    expect(session.state).toBe('expired');
+    expect(session.generation).toBe(generation + 1);
   });
 
   it('T05 keeps a replacement identity ready after a delayed private-history 401', async () => {

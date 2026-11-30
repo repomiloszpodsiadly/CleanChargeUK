@@ -31,9 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -189,6 +189,13 @@ class SessionSecurityIntegrationTest {
                 .andExpect(jsonPath("$.code").value("SESSION_REQUIRED"));
 
         Cookie csrf = csrfCookie();
+        mockMvc.perform(delete("/api/v1/reservations/" + UUID.randomUUID())
+                        .header("Origin", ALLOWED_ORIGIN)
+                        .header("X-XSRF-TOKEN", csrf.getValue())
+                        .cookie(new Cookie("CCUK_SESSION", expiredToken), csrf))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("SESSION_REQUIRED"))
+                .andExpect(header().string("Cache-Control", "no-store"));
         MvcResult reinitialized = postSession(csrf, new Cookie("CCUK_SESSION", expiredToken))
                 .andExpect(status().isOk())
                 .andReturn();

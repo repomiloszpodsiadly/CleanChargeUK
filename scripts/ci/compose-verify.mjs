@@ -43,6 +43,17 @@ async function waitFor(url, validate, deadline) {
   throw lastError ?? new Error(`Timed out waiting for ${url}`);
 }
 
+function assertStaticSecurityHeaders(response, description) {
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff',
+    `${description} must prevent MIME sniffing`);
+  assert.equal(response.headers.get('x-frame-options'), 'DENY',
+    `${description} must reject framing`);
+  assert.equal(response.headers.get('referrer-policy'), 'strict-origin-when-cross-origin',
+    `${description} must use the agreed referrer policy`);
+  assert.match(response.headers.get('content-security-policy') ?? '', /default-src 'self'/,
+    `${description} must carry the application CSP`);
+}
+
 const EXPECTED_FUELS = ['biomass', 'coal', 'imports', 'gas', 'nuclear', 'other', 'hydro', 'solar', 'wind'];
 const EXPECTED_SHARES = { biomass: 0, coal: 0, imports: 0, gas: 45, nuclear: 0, other: 0, hydro: 0, solar: 0, wind: 55 };
 const LONDON_DATE_FORMAT = new Intl.DateTimeFormat('en-GB', {
@@ -190,13 +201,13 @@ const env = {
   FRONTEND_HOST_PORT: frontendPort,
   POSTGRES_ENV_FILE: '.env.postgres.ci.example',
   BACKEND_ENV_FILE: '.env.backend.ci.example',
-  APP_ALLOWED_WRITE_ORIGINS: `http://127.0.0.1:${frontendPort},https://pages.compose-smoke.test`,
+  APP_ALLOWED_WRITE_ORIGINS: `http://127.0.0.1:${frontendPort},https://pages.compose-verify.test`,
 };
 const compose = ['compose', '--env-file', '.env.ci.example', '-f', 'docker-compose.yml', '-f', 'docker-compose.ci.yml', '-p', project];
 const frontendUrl = `http://127.0.0.1:${env.FRONTEND_HOST_PORT}`;
 const backendUrl = `http://127.0.0.1:${env.BACKEND_HOST_PORT}`;
 const nginxOrigin = frontendUrl;
-const pagesOrigin = 'https://pages.compose-smoke.test';
+const pagesOrigin = 'https://pages.compose-verify.test';
 let attemptedStart = false;
 
 try {
@@ -206,6 +217,7 @@ try {
   await waitFor(`${frontendUrl}/healthz`, async response => response.ok && (await response.text()).trim() === 'ok', deadline);
   const home = await waitFor(frontendUrl, async response => response.ok && (await response.text()).includes('<app-root'), deadline);
   if (!home.ok) throw new Error('Frontend root did not return the SPA shell');
+  assertStaticSecurityHeaders(home, 'Nginx home page');
   const csp = home.headers.get('content-security-policy') ?? '';
   for (const requiredDirective of ["worker-src 'self'", 'connect-src', 'https://tiles.openfreemap.org', 'img-src']) {
     if (!csp.includes(requiredDirective)) throw new Error(`Production CSP is missing ${requiredDirective}`);
@@ -229,13 +241,27 @@ try {
   }
   const deepLink = await fetch(`${frontendUrl}/a/deep/link`);
   if (!deepLink.ok || !(await deepLink.text()).includes('<app-root')) throw new Error('SPA deep link did not return index.html');
+  assertStaticSecurityHeaders(deepLink, 'Nginx SPA deep link');
   const explore = await fetch(`${frontendUrl}/explore`);
   if (!explore.ok || !(await explore.text()).includes('<app-root')) throw new Error('Explore deep link did not return index.html');
   const reservationsRoute = await fetch(`${frontendUrl}/reservations`);
   if (!reservationsRoute.ok || !(await reservationsRoute.text()).includes('<app-root')) {
     throw new Error('Reservations deep link did not return index.html');
   }
+  assertStaticSecurityHeaders(reservationsRoute, 'Nginx reservations deep link');
+  const indexResponse = await fetch(`${frontendUrl}/index.html`);
+  assertStaticSecurityHeaders(indexResponse, 'Nginx index.html');
+  const indexMarkup = await indexResponse.text();
+  const staticAssets = [...indexMarkup.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)].map(match => match[1]);
+  assert.ok(staticAssets.some(asset => asset.endsWith('.js')), 'index.html must reference a JavaScript asset');
+  assert.ok(staticAssets.some(asset => asset.endsWith('.css')), 'index.html must reference a CSS asset');
+  for (const asset of staticAssets) {
+    const response = await fetch(new URL(asset, frontendUrl));
+    assert.equal(response.status, 200, `Nginx asset ${asset} must be served`);
+    assertStaticSecurityHeaders(response, `Nginx asset ${asset}`);
+  }
   const geometryResponse = await fetch(`${frontendUrl}/maps/dno-regions.geojson`);
+  assertStaticSecurityHeaders(geometryResponse, 'Nginx DNO geometry');
   const geometryType = geometryResponse.headers.get('content-type') ?? '';
   const geometry = await geometryResponse.json();
   assert.equal(geometryResponse.status, 200, 'DNO geometry asset must be served as a static file');
@@ -245,6 +271,7 @@ try {
     Array.from({ length: 14 }, (_, index) => index + 1), 'geometry asset must contain the 14 stable DNO region IDs');
   assert.ok(Buffer.byteLength(JSON.stringify(geometry)) < 2 * 1024 * 1024, 'DNO geometry asset must remain under 2 MiB');
   const workerResponse = await fetch(`${frontendUrl}/assets/maplibre-gl-worker.mjs`);
+  assertStaticSecurityHeaders(workerResponse, 'Nginx MapLibre worker');
   assert.equal(workerResponse.status, 200, 'same-origin MapLibre worker asset must be served');
   assert.match(workerResponse.headers.get('content-type') ?? '', /javascript/i, 'MapLibre worker must be served with a JavaScript MIME type');
   const regionsResponse = await fetch(`${frontendUrl}/api/v1/energy/regions`);
@@ -269,18 +296,18 @@ try {
   assert.ok(batchBytes.byteLength < 512 * 1024, 'Nginx regional batch exceeded the proxy response limit');
   assertRegionalBatch(regionalBatch, 'Nginx regional forecast batch');
   const invalid = await fetch(`${frontendUrl}/api/v1/planner/optimal-window?hours=0`, {
-    headers: { 'x-trace-id': 'compose-smoke-nginx-0001' },
+    headers: { 'x-trace-id': 'compose-verify-nginx-0001' },
   });
   const problem = await invalid.json();
   assert.equal(invalid.status, 400, 'Nginx API proxy did not preserve the validation status');
   assert.equal(problem.status, 400, 'Nginx API proxy returned a mismatched Problem Details status');
   assert.equal(problem.instance, '/api/v1/planner/optimal-window', 'Problem Details instance must contain the API path only');
-  assert.equal(problem.traceId, 'compose-smoke-nginx-0001', 'Problem Details body lost the request trace ID');
+  assert.equal(problem.traceId, 'compose-verify-nginx-0001', 'Problem Details body lost the request trace ID');
   assert.equal(invalid.headers.get('x-trace-id'), problem.traceId, 'Problem Details trace header and body differ');
   assert.ok(typeof problem.code === 'string' && !Object.hasOwn(problem, 'errorCode'),
     'API error must use the canonical code field');
 
-  const testBackendOrigin = 'https://cleancharge-backend.compose-smoke.test';
+  const testBackendOrigin = 'https://cleancharge-backend.compose-verify.test';
   const forwardedPaths = [];
   const pagesHandler = createOnRequest(async (target, init) => {
     const upstream = new URL(target);
@@ -293,7 +320,7 @@ try {
   });
   async function callPagesHandler(path, traceId, init = {}) {
     return pagesHandler({
-      request: new Request(`https://pages.compose-smoke.test${path}`, {
+      request: new Request(`https://pages.compose-verify.test${path}`, {
         ...init,
         headers: new Headers({ ...Object.fromEntries(new Headers(init.headers)), 'x-trace-id': traceId }),
       }),
@@ -507,7 +534,7 @@ try {
   assert.deepEqual(chargers.map(charger => charger.id), [...chargers.map(charger => charger.id)].sort(),
     'charger catalog must use stable ascending ID order');
   assert.ok(chargers.some(charger => charger.id === 'demo-london-01')
-    && chargers.some(charger => charger.id === 'demo-manchester-01'), 'smoke chargers are missing');
+    && chargers.some(charger => charger.id === 'demo-manchester-01'), 'demo chargers are missing');
 
   const ownerA = await bootstrapIdentity(nginxBookingProxy, nginxOrigin, 'Nginx owner A');
   const ownerB = await bootstrapIdentity(pagesBookingProxy, pagesOrigin, 'Pages owner B');
@@ -565,7 +592,6 @@ try {
   assert.equal(Date.parse(reservationA.startAt), bookingStart.getTime());
   assert.equal(Date.parse(reservationA.endAt), bookingStart.getTime() + 2 * 60 * 60 * 1000);
   assert.equal(reservationA.durationHours, 2);
-  assert.equal(reservationA.status, 'CONFIRMED');
 
   const busyForB = await bookingRequest(pagesBookingProxy, availabilityPath('demo-london-01'));
   const busyBody = await busyForB.json();
@@ -588,25 +614,35 @@ try {
   const bCannotSeeA = await bookingRequest(pagesBookingProxy, '/api/v1/reservations', ownerB);
   const bHistory = await bCannotSeeA.json();
   assert.equal(bHistory.totalElements, 0, 'owner B must not see owner A history');
-  const foreignCancel = await bookingRequest(pagesBookingProxy, `/api/v1/reservations/${reservationA.id}/cancel`, {
-    ...ownerB, method: 'POST',
+  const foreignDelete = await bookingRequest(pagesBookingProxy, `/api/v1/reservations/${reservationA.id}`, {
+    ...ownerB, method: 'DELETE',
   });
-  assert.equal(foreignCancel.status, 404, 'owner B must not cancel owner A booking');
-  privateResponse(foreignCancel, 'Foreign cancellation response');
+  assert.equal(foreignDelete.status, 204, 'foreign deletion must have the same private response as a missing booking');
+  privateResponse(foreignDelete, 'Foreign delete');
+  assert.equal(await foreignDelete.text(), '', 'DELETE must return an empty response body');
+  const ownerAHistoryAfterForeignDelete = await bookingRequest(nginxBookingProxy, '/api/v1/reservations', ownerA);
+  assert.equal((await ownerAHistoryAfterForeignDelete.json()).totalElements, 1,
+    'foreign deletion must preserve owner A history');
 
-  const cancelA = await bookingRequest(nginxBookingProxy, `/api/v1/reservations/${reservationA.id}/cancel`, {
-    ...ownerA, method: 'POST',
+  const deleteA = await bookingRequest(nginxBookingProxy, `/api/v1/reservations/${reservationA.id}`, {
+    ...ownerA, method: 'DELETE',
   });
-  assert.equal(cancelA.status, 200, 'Nginx owner A cancellation failed');
-  privateResponse(cancelA, 'Nginx cancel');
-  assert.equal((await cancelA.json()).status, 'CANCELLED', 'cancel response must be authoritative');
-  const freeAfterCancel = await bookingRequest(pagesBookingProxy, availabilityPath('demo-london-01'));
-  assert.equal((await freeAfterCancel.json()).busy.length, 0, 'cancellation must release public availability');
+  assert.equal(deleteA.status, 204, 'Nginx owner A delete failed');
+  privateResponse(deleteA, 'Nginx delete');
+  assert.equal(await deleteA.text(), '', 'DELETE must return an empty response body');
+  const repeatedDelete = await bookingRequest(nginxBookingProxy, `/api/v1/reservations/${reservationA.id}`, {
+    ...ownerA, method: 'DELETE',
+  });
+  assert.equal(repeatedDelete.status, 204, 'repeated deletion must remain idempotent');
+  privateResponse(repeatedDelete, 'Repeated Nginx delete');
+  assert.equal(await repeatedDelete.text(), '', 'repeated DELETE must return an empty response body');
+  const freeAfterDelete = await bookingRequest(pagesBookingProxy, availabilityPath('demo-london-01'));
+  assert.equal((await freeAfterDelete.json()).busy.length, 0, 'deletion must release public availability');
 
   const rebookB = await bookingRequest(pagesBookingProxy, '/api/v1/reservations', {
     ...ownerB, method: 'POST', body: bookingRequestBody,
   });
-  assert.equal(rebookB.status, 201, 'owner B should book after owner A cancellation');
+  assert.equal(rebookB.status, 201, 'owner B should book after owner A deletion');
   privateResponse(rebookB, 'Pages rebook');
   const reservationB = await rebookB.json();
   const sameTimeDifferentCharger = await bookingRequest(nginxBookingProxy, '/api/v1/reservations', {
@@ -614,6 +650,7 @@ try {
   });
   assert.equal(sameTimeDifferentCharger.status, 201, 'the same interval on another charger should be allowed');
   privateResponse(sameTimeDifferentCharger, 'Different-charger create');
+  const reservationOnDifferentCharger = await sameTimeDifferentCharger.json();
 
   const directMissingCsrf = await directBackendRequest('/api/v1/reservations', {
     method: 'POST',
@@ -638,8 +675,9 @@ try {
   const persistedAHistory = await persistedA.json();
   assert.equal(persistedA.status, 200, 'owner A session did not persist across backend/database restart');
   privateResponse(persistedA, 'Persisted Nginx history');
-  assert.deepEqual(persistedAHistory.items.map(item => item.status).sort(), ['CANCELLED', 'CONFIRMED'],
-    'owner A booking history did not persist across backend/database restart');
+  assert.equal(persistedAHistory.totalElements, 1, 'owner A history should contain only its different-charger booking');
+  assert.equal(persistedAHistory.items[0].id, reservationOnDifferentCharger.id,
+    'deleted owner A booking reappeared or the different-charger booking did not persist');
   const persistedB = await bookingRequest(pagesBookingProxy, '/api/v1/reservations', ownerB);
   const persistedBHistory = await persistedB.json();
   assert.equal(persistedB.status, 200, 'owner B session did not persist through the Pages handler');
@@ -647,7 +685,7 @@ try {
   assert.equal(persistedBHistory.totalElements, 1);
   assert.equal(persistedBHistory.items[0].id, reservationB.id, 'owner B reservation did not persist across restart');
 
-  console.log('Compose smoke passed: Nginx/Pages booking APIs, separate CSRF/session cookies, origin and ownership checks, 14 demo chargers, conflict/cancel/rebook, different-charger concurrency, restart persistence, plus the existing forecast and proxy assertions.');
+  console.log('Compose verification passed: Nginx/Pages booking APIs, separate CSRF/session cookies, origin and ownership checks, 14 demo chargers, conflict/delete/rebook, different-charger concurrency, restart persistence, plus the existing forecast and proxy assertions.');
 } catch (error) {
   await run([...compose, 'logs', '--no-color', '--tail', '120', 'backend', 'postgres', 'carbon-stub'], env).catch(() => {});
   throw error;

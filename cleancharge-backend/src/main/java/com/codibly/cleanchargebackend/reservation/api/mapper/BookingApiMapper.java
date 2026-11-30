@@ -63,6 +63,6 @@ public class BookingApiMapper {
         return new ReservationDto(reservation.getId(), reservation.getChargerId(), chargerName,
                 reservation.getStartAt(), reservation.getEndAt(),
                 Math.toIntExact(Duration.between(reservation.getStartAt(), reservation.getEndAt()).toHours()),
-                reservation.getStatus(), reservation.getCreatedAt(), reservation.getCancelledAt());
+                reservation.getCreatedAt());
     }
 }
